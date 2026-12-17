@@ -19,6 +19,7 @@ import { DEFAULT_CONFIG, isDeepSeekSelection, resolveConfig } from './lib/config
 import { createSchedule, windowLabel } from './lib/schedule.js'
 import { createStore, defaultStatePath } from './lib/store.js'
 import { createController } from './lib/controller.js'
+import { createSystemHeadTracker } from './lib/system-head.js'
 
 export const name = 'dsh-peakvalley'
 
@@ -151,27 +152,9 @@ export function apply(ctx, rawConfig = {}) {
    * synchronous event reads) and latch a positive answer per session id: once
    * a system head is on the surface it stays there.
    */
-  const systemHeadSeen = new Set()
-  const sessionKeyOf = session => {
-    try { return typeof session?.id === 'string' ? session.id : String(session?.id ?? '') } catch { return '' }
-  }
-  const noteSystemHead = (session, event) => {
-    if (!event || event.type !== 'system/message') return
-    const key = sessionKeyOf(session)
-    if (key) systemHeadSeen.add(key)
-  }
-  const hasSystemHead = session => {
-    const key = sessionKeyOf(session)
-    if (key && systemHeadSeen.has(key)) return true
-    try {
-      const systemNodes = session?.surface?.systemNodes
-      if (Array.isArray(systemNodes) && systemNodes.length > 0) {
-        if (key) systemHeadSeen.add(key)
-        return true
-      }
-    } catch { /* treat as not appendable */ }
-    return false
-  }
+  const systemHead = createSystemHeadTracker()
+  const noteSystemHead = (session, event) => { systemHead.note(session, event) }
+  const hasSystemHead = session => systemHead.has(session)
 
   const appendNotice = (agent, text) => {
     const session = agent?.session
@@ -179,6 +162,17 @@ export function apply(ctx, rawConfig = {}) {
     if (!hasSystemHead(session)) return false
     session.append('user/message', buildNoticeMessage(text), { surfaceOp: 'append' })
     return true
+  }
+
+  const isDeepSeekAgent = agent => {
+    try {
+      const selection = agent && agent.model && typeof agent.model.current === 'function'
+        ? agent.model.current()
+        : undefined
+      return isDeepSeekSelection(selection, config.deepseekPattern)
+    } catch {
+      return false
+    }
   }
 
   const controller = createController({
@@ -191,6 +185,7 @@ export function apply(ctx, rawConfig = {}) {
     findRunningRootIds,
     appendNotice,
     buildNoticeMessage,
+    isDeepSeekAgent,
   })
 
   // ── Interception points ────────────────────────────────────────────────
@@ -200,9 +195,103 @@ export function apply(ctx, rawConfig = {}) {
     controller.onSessionEvent(session, event)
   }), 'peakvalley: session events')
   ctx.effect(() => ctx.on('agent/status', payload => controller.onAgentStatus(payload)), 'peakvalley: agent status')
+  ctx.effect(() => ctx.on('agent/created', payload => {
+    try {
+      if (payload && payload.agent) controller.considerPendingAgent(payload.agent)
+    } catch (error) {
+      warn(`[peakvalley] pending recovery failed: ${String(error)}`)
+    }
+  }), 'peakvalley: agent created')
 
   controller.start()
   ctx.effect(() => () => controller.dispose(), 'peakvalley: dispose')
+
+  // ── Restart compensation ───────────────────────────────────────────────
+  // A turn parked at peak persists as an inbox item when the process dies, but
+  // DSH's default profile does not wake a restored pending inbox on its own
+  // (wakeDriver() only runs on send). Remember parked sessions in our state
+  // file and, on startup, resume them through the session controller (or the
+  // agent registry fallback) so the off-peak boundary releases them without
+  // user action.
+  const recoveryHandles = new Map()
+  let recoveryStarted = false
+
+  const recoverOne = async sessionId => {
+    try {
+      const sessionController = serviceOf('sessionController')
+      let agent
+      if (sessionController && typeof sessionController.resolveAgent === 'function') {
+        const result = await sessionController.resolveAgent(sessionId)
+        if (result && result.error) {
+          const code = String(result.error.code ?? result.error.data?.code ?? '')
+          if (code.includes('not-found')) store.clearParked(sessionId)
+          else warn(`[peakvalley] cannot resume parked session ${sessionId}: ${String(result.error.message ?? result.error)}`)
+          return
+        }
+        agent = result && result.agent
+      } else {
+        const agents = serviceOf('agents')
+        if (!agents || typeof agents.resume !== 'function') return
+        const defaults = serviceOf('agentDefaultModel')
+        let selection
+        try {
+          selection = defaults && typeof defaults.currentSelection === 'function'
+            ? defaults.currentSelection()
+            : undefined
+        } catch { selection = undefined }
+        const agentOptions = selection && typeof selection === 'object' && selection.provider && selection.model
+          ? {
+              provider: selection.provider,
+              model: selection.model,
+              ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+            }
+          : undefined
+        const handle = await agents.resume({
+          resumeSessionId: sessionId,
+          ...(agentOptions === undefined ? {} : { agentOptions }),
+        })
+        recoveryHandles.set(sessionId, handle)
+        agent = handle && handle.agent
+      }
+      if (!agent) {
+        store.clearParked(sessionId)
+        return
+      }
+      controller.considerPendingAgent(agent)
+    } catch (error) {
+      warn(`[peakvalley] cannot recover parked session ${sessionId}: ${String(error && error.message ? error.message : error)}`)
+    }
+  }
+
+  const startRecovery = () => {
+    if (recoveryStarted) return
+    recoveryStarted = true
+    const ids = typeof store.parkedSessions === 'function' ? store.parkedSessions() : []
+    if (ids.length === 0) return
+    ;(async () => {
+      for (const id of ids) await recoverOne(id)
+    })().catch(error => warn(`[peakvalley] restart recovery failed: ${String(error)}`))
+  }
+
+  // Prefer sessionController (desktop/web), which restores preset/model defaults
+  // exactly like opening the session. If that service never appears (e.g. a
+  // bare base profile), fall back to the agent registry shortly after boot.
+  ctx.inject(['sessionController'], sessionCtx => {
+    void sessionCtx
+    startRecovery()
+  })
+  ctx.inject(['agents'], agentCtx => {
+    void agentCtx
+    const timer = setTimeout(() => { if (!recoveryStarted) startRecovery() }, 1500)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+    ctx.effect(() => () => clearTimeout(timer), 'peakvalley: recovery timer')
+  })
+  ctx.effect(() => () => {
+    for (const handle of recoveryHandles.values()) {
+      try { handle.dispose() } catch { /* ignore */ }
+    }
+    recoveryHandles.clear()
+  }, 'peakvalley: recovery handles')
 
   // ── Session panel / HTTP bridge ─────────────────────────────────────────
   const statusWithModel = sessionId => {

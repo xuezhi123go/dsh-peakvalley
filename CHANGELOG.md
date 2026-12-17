@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2 — 2026-12-17
+
+- Restart compensation for requirement #6: remember sessions parked at peak in
+  the state file (`parked`), resume them at startup through
+  `sessionController.resolveAgent` (falling back to `agents.resume` in a bare
+  profile), and re-apply the current phase: off-peak wakes immediately with a
+  steer resume notice in the same step as the restored message; peak keeps the
+  session registered until the off-peak boundary. Sessions restored by the UI
+  or other means are caught by an `agent/created` listener; non-DeepSeek
+  sessions and sessions with the switch off are not woken (unless a parked
+  marker from the plugin exists).
+- Extract the system-head latch into `lib/system-head.js` and add unit tests for
+  it, the parked markers, restart recovery, and the client's document-relative
+  endpoint resolution (48 tests total).
+- Sync `package-lock.json` to the package version.
+
 ## 0.1.1 — 2026-12-17
 
 - Replace the deprecated synchronous session event reads with the live

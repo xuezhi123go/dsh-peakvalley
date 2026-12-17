@@ -490,3 +490,129 @@ test('status at off-peak lists the next peak across a weekend', async () => {
   assert.equal(s.next.label, '12-21 09:00')
   assert.equal(s.resumeAt, null)
 })
+function makePendingAgent(id, { provider = 'deepseek-official', model = 'deepseek-flash', pending = 1 } = {}) {
+  let nextTurn = Array.from({ length: pending }, (_, i) => ({
+    id: `pending-${i}`,
+    role: 'user',
+    content: [{ type: 'text', text: `pending message ${i}` }],
+    source: { kind: 'user' },
+  }))
+  let nextStep = []
+  const steered = []
+  const agent = {
+    id,
+    status: 'idle',
+    notices: steered,
+    model: { current: () => ({ provider, model }) },
+    get inbox() { return { nextTurn, nextStep } },
+    steer(message) {
+      steered.push(message)
+      nextStep = [...nextStep, message]
+      agent.status = 'running'
+    },
+    followup(message) {
+      steered.push(message)
+      nextTurn = [...nextTurn, message]
+      agent.status = 'running'
+    },
+  }
+  return agent
+}
+
+test('recovery: restored pending inbox is woken with a resume notice when off-peak', async () => {
+  const h = setup({ startMs: cst(2026, 12, 17, 12, 30, 0) })
+  h.store.markParked('s1')
+  const agent = makePendingAgent('s1')
+  assert.equal(h.controller.considerPendingAgent(agent), true)
+  assert.equal(agent.status, 'running')
+  assert.equal(agent.notices.length, 1)
+  assert.match(agent.notices[0].content[0].text, /谷时/)
+  assert.equal(agent.notices[0].source.kind, 'peakvalley')
+  assert.equal(agent.notices[0].source.form, 'notice')
+  assert.equal(h.store.isParked('s1'), false)
+  // idempotent: the same agent is never steered twice
+  assert.equal(h.controller.considerPendingAgent(agent), false)
+  assert.equal(agent.notices.length, 1)
+})
+
+test('recovery: pending inbox restored during peak waits for the off-peak boundary', async () => {
+  const h = setup({ startMs: cst(2026, 12, 17, 10, 0, 0) })
+  h.store.markParked('s1')
+  const agent = makePendingAgent('s1')
+  assert.equal(h.controller.considerPendingAgent(agent), false)
+  assert.equal(agent.status, 'idle')
+  assert.equal(agent.notices.length, 0)
+  assert.equal(h.controller._pendingWake.has('s1'), true)
+  assert.equal(h.store.isParked('s1'), true)
+
+  // sleep across noon; the safety tick (or boundary) wakes the restored agent
+  h.clock.t = cst(2026, 12, 17, 12, 0, 1)
+  h.controller.syncPhase('tick')
+  assert.equal(agent.status, 'running')
+  assert.equal(agent.notices.length, 1)
+  assert.match(agent.notices[0].content[0].text, /谷时/)
+  assert.equal(h.controller._pendingWake.size, 0)
+  assert.equal(h.store.isParked('s1'), false)
+})
+
+test('recovery: non-DeepSeek pending inbox is untouched', () => {
+  const h = setup({ startMs: cst(2026, 12, 17, 12, 30, 0) })
+  h.store.markParked('other')
+  const agent = makePendingAgent('other', { provider: 'volcengine', model: 'doubao-seed-1.6' })
+  assert.equal(h.controller.considerPendingAgent(agent), false)
+  assert.equal(agent.status, 'idle')
+  assert.equal(agent.notices.length, 0)
+  assert.equal(h.store.isParked('other'), false)
+})
+
+test('recovery: a session whose switch is off is not woken unless the plugin had parked it', () => {
+  const h = setup({ startMs: cst(2026, 12, 17, 12, 30, 0) })
+  h.store.setEnabled('s-off', false)
+  const unmarked = makePendingAgent('s-off')
+  assert.equal(h.controller.considerPendingAgent(unmarked), false)
+  assert.equal(unmarked.notices.length, 0)
+
+  // turning the switch off while a parked marker exists releases it manually
+  h.store.markParked('s-off')
+  const marked = makePendingAgent('s-off-2')
+  h.store.setEnabled('s-off-2', false)
+  h.store.markParked('s-off-2')
+  assert.equal(h.controller.considerPendingAgent(marked), true)
+  assert.match(marked.notices[0].content[0].text, /已关闭/)
+  assert.equal(h.store.isParked('s-off-2'), false)
+})
+
+test('recovery: toggling a deferred peak-restored session off wakes it immediately', () => {
+  const h = setup({ startMs: cst(2026, 12, 17, 10, 0, 0) })
+  h.store.markParked('s1')
+  const agent = makePendingAgent('s1')
+  h.controller.considerPendingAgent(agent)
+  assert.equal(agent.status, 'idle')
+  h.controller.setSessionEnabled('s1', false)
+  assert.equal(agent.status, 'running')
+  assert.match(agent.notices[0].content[0].text, /已关闭/)
+  assert.equal(h.controller._pendingWake.size, 0)
+  assert.equal(h.store.isParked('s1'), false)
+})
+
+test('parking writes a persistent parked marker; a real release clears it; dispose keeps it for restart', async () => {
+  const h = setup({ startMs: cst(2026, 12, 17, 10, 0, 0) })
+  const agent = makeAgent('s1')
+  const p = preStep(h.controller, agent)
+  await tick()
+  assert.equal(h.store.isParked('s1'), true)
+  // simulate crash/dispose: the hold resolves without notice, marker survives
+  h.controller.dispose()
+  await tick()
+  assert.equal(h.store.isParked('s1'), true)
+
+  const h2 = setup({ startMs: cst(2026, 12, 17, 10, 0, 0), store: createStore({ filePath: h.store.filePath, defaultEnabled: true }) })
+  const agent2 = makeAgent('s2')
+  const p2 = preStep(h2.controller, agent2)
+  await tick()
+  assert.equal(h2.store.isParked('s2'), true)
+  h2.clock.advance(cst(2026, 12, 17, 12, 0, 1) - h2.clock.t)
+  await tick()
+  assert.deepEqual(await p2.promise, { kind: 'enter' })
+  assert.equal(h2.store.isParked('s2'), false)
+})

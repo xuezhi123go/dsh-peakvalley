@@ -12,7 +12,7 @@ Every session has its own switch (on by default, persisted across restarts). Tog
 
 - **Parks only new turns**: gating happens at `agent/pre-step` (step 1), before any model request; `step > 1` always passes.
 - **Never interrupts a running turn**: roots that were running when peak began (and their sub-agents) are put on a grace list until the turn ends; background jobs are not killed.
-- **Automatic resume**: boundary timer (re-armed in ≤ 10 minute segments) + 30 s safety tick + a fresh check on every pre-step. Sleep, restart and clock jumps are re-evaluated against the current time, so nothing gets stuck.
+- **Automatic resume**: boundary timer (re-armed in ≤ 10 minute segments) + 30 s safety tick + a fresh check on every pre-step. Wake-from-sleep and clock jumps are re-evaluated against the current time and released automatically (see “Compatibility and limits” for process restarts).
 - **DeepSeek sessions only**: matched as a case-insensitive substring against both the provider id and the model id (default `deepseek`), covering official routes and third-party gateways serving DeepSeek models. Other models are unaffected.
 - **Per-session switch**: on by default; persisted per session in `$DSH_HOME/storages/peakvalley/state.json`.
 - **Short notices**: a brief line is inserted into the conversation when a turn is parked and when it resumes (shown as “context injection · peakvalley …”).
@@ -33,17 +33,27 @@ The plugin bundles the statutory holiday dates for 2026 and 2027 published by Ch
 
 Requires DeepSeek Harness Desktop 0.3.0-rc.3 or newer (`<0.4.0`) and Node.js 20+.
 
-Fully quit DeepSeek Harness Desktop first, then install into the `desktop` profile with DSH's own plugin command:
+### DeepSeek Harness Desktop (recommended)
 
-```bash
-# Prebuilt package attached to the GitHub release (recommended)
-dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.0/dsh-peakvalley-0.1.0.tgz
+Open DeepSeek Harness Desktop → **Plugins → Add plugin**, paste the release URL below, or choose the downloaded `dsh-peakvalley-0.1.1.tgz`, then follow the prompt and restart DSH if asked. Desktop manages its reserved `desktop` profile itself; installing through the plugin manager ensures the bundle lands in the active profile and the app triggers the reload.
 
-# Or download dsh-peakvalley-0.1.0.tgz from the release page and install locally
-dsh plugin --profile desktop add ./dsh-peakvalley-0.1.0.tgz
+```text
+https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.1/dsh-peakvalley-0.1.1.tgz
 ```
 
-`dsh plugin add` records the plugin in the profile's `dependencies` and — because the package declares `dsh.bundle.patch` — appends it to `dsh.profile.bundles`. The bundled `cordis.patch.yml` inserts the plugin row, so no manual editing of `cordis.patch.yml` is needed. Restart DSH afterwards.
+### Command line (`dsh web` / CLI / other profiles)
+
+For `dsh web`, the CLI or a custom profile, use DSH's own plugin command (make sure the command's `DSH_HOME` and `--profile` match the target profile):
+
+```bash
+# Prebuilt package attached to the GitHub release
+dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.1/dsh-peakvalley-0.1.1.tgz
+
+# Or download dsh-peakvalley-0.1.1.tgz from the release page and install locally
+dsh plugin --profile desktop add ./dsh-peakvalley-0.1.1.tgz
+```
+
+`dsh plugin add` records the plugin in the profile's `dependencies` and — because the package declares `dsh.bundle.patch` — appends it to `dsh.profile.bundles`. The bundled `cordis.patch.yml` inserts the plugin row, so no manual editing of `cordis.patch.yml` is needed. Restart the corresponding DSH instance afterwards.
 
 <details>
 <summary>Manual install (equivalent profile config)</summary>
@@ -53,7 +63,7 @@ Edit `~/.dsh/profiles/desktop/package.json`:
 ```json
 {
   "dependencies": {
-    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.0/dsh-peakvalley-0.1.0.tgz"
+    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.1/dsh-peakvalley-0.1.1.tgz"
   },
   "dsh": {
     "profile": {
@@ -93,9 +103,9 @@ Open any session → **Session panel** (会话面板) → **峰谷调度**:
 ### Behaviour notes
 
 - **What is parked**: new messages you send during peak, new turns woken by background-job completion notices, and turns triggered by scheduled reminders — as long as the session uses a DeepSeek model. They stop before the model request, stay “in progress”, and cost no tokens.
-- **Turns already running**: a root session that is running when peak starts is added to the grace list; its later steps (`step > 1`) and the first turns of sub-agents it spawns are allowed until the root hits `turn/end` or goes idle. New turns after that are parked as usual.
-- **Background jobs / schedules / sub-agents**: local background processes are never killed and non-DeepSeek work is untouched; new DeepSeek turns they trigger during peak are parked and resumed off-peak like any other.
-- **Automatic resume**: at the off-peak boundary all parked turns continue in order, with no confirmation. If the process restarts while turns are parked, the decision is re-made from the current time: off-peak lets them through, still-peak keeps waiting.
+- **Turns already running**: a root session that is running when peak starts is added to the grace list; its later steps (`step > 1`) and the first turns of sub-agents it spawns are allowed until the root hits `turn/end` or goes idle. New turns after that are parked as usual. Messages sent with the **steer** button enter the running turn's next step (`step > 1`) and are processed with the current turn during peak (pausing steer would freeze a running turn at the step boundary); ordinary send/queue messages still start a new turn and are parked during peak.
+- **Background jobs / schedules / sub-agents**: the plugin does **not** pause or kill local background processes or timers themselves — they keep running and cost no model tokens (unless a job calls an external model API on its own). Only the new DeepSeek turns they trigger during peak are parked and resumed off-peak. A sub-agent parked during peak resumes together with its root session at the off-peak boundary or when the root switch is turned off.
+- **Automatic resume**: at the off-peak boundary all parked turns continue in order, with no confirmation; wake-from-sleep (same process) re-evaluates the current time and releases automatically. A **process restart** (killed or exited) drops the in-memory wait: with DSH 0.3.0-rc.3's default profile, DSH does not automatically wake the restored queued message after restart (unless its optional `session-auto-resume` layer is enabled or you send another message to that session to trigger it); when a turn does reach pre-step it is re-evaluated against the current time — off-peak lets it through, peak keeps it parked.
 - **Notices**: parking and resuming insert a `user/message` (`source.kind = "peakvalley"`, `form = "notice"`), displayed as “context injection · peakvalley”. DSH's session log requires the first surface node to be a `system/message`, so when the *very first* prompt of a brand-new session is parked the two notices (paused → resumed) are written with the resumed step instead — the order is still: paused notice, resumed notice, your message, reply. Sessions that have already started a turn get the pause notice immediately.
 - **State file**: `$DSH_HOME/storages/peakvalley/state.json` (default `~/.dsh/storages/peakvalley/state.json`). Only non-default switches are stored (`{"version":1,"sessions":{"<session-id>":false}}`), written atomically; a corrupt file is ignored and repaired.
 
@@ -144,7 +154,7 @@ Override the plugin row (`id: peakvalley`) in the profile's `cordis.patch.yml`:
 | `messages.resumedManual` | see above | Notice when released by turning the switch or plugin off |
 | `tickMs` | `30000` | Safety-net re-evaluation interval in ms (1000–3600000) |
 
-Invalid or missing values fall back to defaults; a malformed config row never crashes the plugin.
+Invalid or missing values fall back to defaults; an empty `peakDays` / `peakWindows` list means no peak phase; a malformed config row never crashes the plugin.
 
 ## HTTP routes (used by the panel card)
 
@@ -156,8 +166,10 @@ Registered as a prefix route `/peakvalley` on the host `webServer` (same origin 
 ## Compatibility and limits
 
 - Built for DeepSeek Harness 0.3.0-rc.3 (`engines.dsh: ">=0.3.0-rc.3 <0.4.0"`); no core changes, no extra services.
-- Only acts at “new turn / new message” boundaries; turns already running (including tool calls) are never interrupted — by design.
-- Aborting (stopping generation) while parked ends that turn and writes no notices.
+- Only acts at “new turn / new message” boundaries; turns already running (including tool calls and mid-turn steer messages) are never interrupted — by design.
+- Aborting (stopping generation) while parked ends that turn; a paused notice already written stays, and no resumed notice is written.
+- Avoid updating, reloading or uninstalling the plugin during peak: unload/reload releases parked turns from memory so they continue during peak, and the reloaded plugin does not re-catch the same pre-step.
+- Process-restart limits are described under “Behaviour notes → Automatic resume”.
 - Non-DeepSeek model sessions are completely unaffected.
 
 ## Development
@@ -178,7 +190,9 @@ lib/holidays.js    built-in 2026/2027 statutory holiday table
 lib/store.js       per-session switch persistence (atomic JSON write)
 lib/controller.js  state machine: park / release / grace list / notices
 cordis.patch.yml   plugin bundle row
-locale/            zh / en titles and descriptions
+icon.svg           plugin icon (package.json ./icon)
+docs/              single-image detail document and preview (meta.detail)
+locale/            zh / en titles, descriptions and detail entry
 test/              unit tests
 ```
 

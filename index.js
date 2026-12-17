@@ -146,18 +146,28 @@ export function apply(ctx, rawConfig = {}) {
    * fail its format check on reload. So a notice is appended live only when a
    * system head already exists; otherwise appendNotice reports "not now" and
    * the controller defers the notice into the resumed step's messages.
+   *
+   * Read the supported live surface projection (never the deprecated
+   * synchronous event reads) and latch a positive answer per session id: once
+   * a system head is on the surface it stays there.
    */
+  const systemHeadSeen = new Set()
+  const sessionKeyOf = session => {
+    try { return typeof session?.id === 'string' ? session.id : String(session?.id ?? '') } catch { return '' }
+  }
+  const noteSystemHead = (session, event) => {
+    if (!event || event.type !== 'system/message') return
+    const key = sessionKeyOf(session)
+    if (key) systemHeadSeen.add(key)
+  }
   const hasSystemHead = session => {
+    const key = sessionKeyOf(session)
+    if (key && systemHeadSeen.has(key)) return true
     try {
-      if (typeof session?.snapshotEvents === 'function') {
-        const events = session.snapshotEvents()
-        if (Array.isArray(events) && events.some(event => event && event.type === 'system/message')) return true
-      }
-    } catch { /* fall through to the derived check */ }
-    try {
-      if (typeof session?.deriveMessages === 'function') {
-        const messages = session.deriveMessages()
-        if (Array.isArray(messages) && messages.some(message => message && message.role === 'system')) return true
+      const systemNodes = session?.surface?.systemNodes
+      if (Array.isArray(systemNodes) && systemNodes.length > 0) {
+        if (key) systemHeadSeen.add(key)
+        return true
       }
     } catch { /* treat as not appendable */ }
     return false
@@ -185,7 +195,10 @@ export function apply(ctx, rawConfig = {}) {
 
   // ── Interception points ────────────────────────────────────────────────
   ctx.effect(() => ctx.on('agent/pre-step', (payload, next) => controller.onPreStep(payload, next)), 'peakvalley: pre-step gate')
-  ctx.effect(() => ctx.on('session/event', (session, event) => controller.onSessionEvent(session, event)), 'peakvalley: session events')
+  ctx.effect(() => ctx.on('session/event', (session, event) => {
+    noteSystemHead(session, event)
+    controller.onSessionEvent(session, event)
+  }), 'peakvalley: session events')
   ctx.effect(() => ctx.on('agent/status', payload => controller.onAgentStatus(payload)), 'peakvalley: agent status')
 
   controller.start()

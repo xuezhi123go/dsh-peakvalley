@@ -1,0 +1,1 @@
+![A clock with highlighted peak windows beside queued messages waiting at a pause marker and then resuming at a play marker](preview.svg)

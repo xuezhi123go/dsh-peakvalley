@@ -3,7 +3,8 @@
  *
  * Adds a "峰谷调度" section to the Session panel (conversation.session.panel.section)
  * with the current phase and the per-session switch button. Data comes from the
- * host half's /peakvalley HTTP routes (same-origin fetch).
+ * host half's peakvalley HTTP routes (document-relative same-origin fetch, so
+ * the page base — root, a reverse-proxy mount, or a remote gateway — resolves).
  */
 window.__ModuleLoader__.load({
   id: 'dsh-peakvalley',
@@ -101,7 +102,7 @@ window.__ModuleLoader__.load({
 
       const load = useCallback(async () => {
         try {
-          const data = await getJson(`/peakvalley/state?session=${encodeURIComponent(sessionId)}`)
+          const data = await getJson(`peakvalley/state?session=${encodeURIComponent(sessionId)}`)
           if (aliveRef.current) {
             setState(data)
             setError(null)
@@ -125,7 +126,7 @@ window.__ModuleLoader__.load({
         if (!state || busy) return
         setBusy(true)
         try {
-          const res = await fetch('/peakvalley/toggle', {
+          const res = await fetch('peakvalley/toggle', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'content-type': 'application/json', accept: 'application/json' },

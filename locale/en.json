@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Peak / Off-peak Scheduler",
-    "description": "Parks new DeepSeek turns during DeepSeek's peak hours and continues them automatically off-peak. Per-session switch."
+    "description": "Parks new DeepSeek turns during DeepSeek's peak hours and continues them automatically off-peak. Per-session switch.",
+    "detail": "docs/DETAIL.md"
   }
 }

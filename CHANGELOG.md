@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 — 2026-12-17
+
+- Replace the deprecated synchronous session event reads with the live
+  `session.surface.systemNodes` projection and a per-session system-head latch
+  fed by `session/event`.
+- Use document-relative paths for the panel's `peakvalley/state` and
+  `peakvalley/toggle` requests, so reverse-proxy subpath mounts resolve.
+- Add the plugin icon (`./icon`) and a single-image detail document
+  (`meta.detail` in English and Chinese).
+
 ## 0.1.0 — 2026-12-17
 
 First public release.

@@ -12,7 +12,7 @@
 
 - **峰时只拦“新回合”**：在 `agent/pre-step`（step 1）处挂起，挂起发生在任何模型请求之前；`step > 1` 一律放行。
 - **在跑的回合不打断**：峰时开始时正在运行的会话（及其子 agent）记入宽限名单，直到该回合自然结束；后台任务进程不会被杀。
-- **谷时自动继续**：边界定时器（分段最长 10 分钟重算）+ 30 秒兜底心跳 + 每次 pre-step 即时判定；休眠、重启、时钟跳变后都按当前时刻重新判定，不会卡住。
+- **谷时自动继续**：边界定时器（分段最长 10 分钟重算）+ 30 秒兜底心跳 + 每次 pre-step 即时判定；休眠唤醒、时钟跳变后按当前时刻重新判定并自动放行（进程重启的限制见下方“兼容性与限制”）。
 - **只影响 DeepSeek 模型会话**：按 `provider` 或 `model` 的不区分大小写子串判定（默认 `deepseek`），官方通道和第三方网关上的 DeepSeek 模型都覆盖，其他模型完全不受影响。
 - **会话级开关**：默认开启，按会话分别持久化到 `$DSH_HOME/storages/peakvalley/state.json`。
 - **会话内提示**：挂起/恢复时在对话里插入一条简短提示（显示为“上下文注入 peakvalley …”）。
@@ -33,17 +33,27 @@ DeepSeek 官方 API 价格页（北京时间）：
 
 需要 DeepSeek Harness Desktop 0.3.0-rc.3 及以上（`<0.4.0`）、Node.js 20+。
 
-先完全退出 DeepSeek Harness 桌面端，然后用 DSH 自带的插件命令把插件装进 `desktop` profile（任选其一）：
+### DeepSeek Harness Desktop（推荐）
 
-```bash
-# GitHub Release 里的预构建包（推荐）
-dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.0/dsh-peakvalley-0.1.0.tgz
+打开 DeepSeek Harness Desktop → **Plugins（插件）→ Add plugin**，填入下方 Release 包地址，或选择已下载到本地的 `dsh-peakvalley-0.1.1.tgz`，按界面提示完成安装并按需重启 DSH。桌面端自己管理保留的 `desktop` profile，通过插件管理器安装能确保装进正在使用的 profile 并由应用触发重载。
 
-# 或直接从发布页下载 dsh-peakvalley-0.1.0.tgz 后本地安装
-dsh plugin --profile desktop add ./dsh-peakvalley-0.1.0.tgz
+```text
+https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.1/dsh-peakvalley-0.1.1.tgz
 ```
 
-`dsh plugin add` 会把插件写入 profile 的 `dependencies`，并因为包内声明了 `dsh.bundle.patch` 自动加入 `dsh.profile.bundles`；插件自带的 `cordis.patch.yml` 会把插件行插入配置树，无需手工编辑 `cordis.patch.yml`。装完后重新启动 DSH 即可生效。
+### 命令行（`dsh web` / CLI / 其他 profile）
+
+如果使用 `dsh web`、CLI 或自建 profile，可以用 DSH 自带的插件命令（注意命令使用的 `DSH_HOME` 和 `--profile` 要与目标 profile 一致）：
+
+```bash
+# GitHub Release 里的预构建包
+dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.1/dsh-peakvalley-0.1.1.tgz
+
+# 或直接从发布页下载 dsh-peakvalley-0.1.1.tgz 后本地安装
+dsh plugin --profile desktop add ./dsh-peakvalley-0.1.1.tgz
+```
+
+`dsh plugin add` 会把插件写入 profile 的 `dependencies`，并因为包内声明了 `dsh.bundle.patch` 自动加入 `dsh.profile.bundles`；插件自带的 `cordis.patch.yml` 会把插件行插入配置树，无需手工编辑 `cordis.patch.yml`。装完后重新启动对应的 DSH 实例即可生效。
 
 <details>
 <summary>手工安装（等价的 profile 配置）</summary>
@@ -53,7 +63,7 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.0.tgz
 ```json
 {
   "dependencies": {
-    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.0/dsh-peakvalley-0.1.0.tgz"
+    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.1/dsh-peakvalley-0.1.1.tgz"
   },
   "dsh": {
     "profile": {
@@ -93,9 +103,9 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.0.tgz
 ### 行为细节
 
 - **挂起的是什么**：峰时里你发出的新消息、后台任务完成通知唤醒的新回合、定时提醒触发的新回合，只要属于 DeepSeek 模型会话，都会在发出模型请求前停住；回合处于“处理中”，不消耗 token。
-- **正在跑的回合**：进入峰时瞬间正在运行的根会话记入宽限名单（grace），它的后续步骤（`step > 1`）以及它派生的子 agent 的第一回合都放行，直到该根会话 `turn/end` 或变为 idle；之后的新回合照常挂起。
-- **后台任务 / 定时任务 / 子 agent**：本地后台进程不终止，也不影响非 DeepSeek 任务；它们在峰时触发的新 DeepSeek 回合同样挂起，谷时自动继续。
-- **自动恢复**：到谷时边界后，所有挂起回合按原顺序继续，无需用户确认。若进程在挂起期间被重启，重启后按“当前时刻”重新判定：谷时就放行，仍在峰时就继续等。
+- **正在跑的回合**：进入峰时瞬间正在运行的根会话记入宽限名单（grace），它的后续步骤（`step > 1`）以及它派生的子 agent 的第一回合都放行，直到该根会话 `turn/end` 或变为 idle；之后的新回合照常挂起。运行中回合里通过 **steer** 按钮追加的消息属于该回合的后续步骤（`step > 1`），会随当前回合在峰时照常处理，不会被暂停（暂停 steer 等于在 step 边界冻结正在跑的回合）；普通发送/排队消息仍按新回合在峰时挂起。
+- **后台任务 / 定时任务 / 子 agent**：插件**不暂停、不终止**本地后台进程或定时器本身，它们继续运行且不消耗模型 token（任务自己直接调用外部模型 API 的除外）；只在峰时挂起它们触发的 DeepSeek 新回合，谷时自动继续。子 agent 在峰时被挂起后，会在谷时或关闭根会话开关时随根会话一起自动恢复。
+- **自动恢复**：到谷时边界后，所有挂起回合按原顺序继续，无需用户确认；休眠唤醒（进程未退出）按当前时刻重新判定并自动放行。**进程重启**（被杀死或退出）会丢失内存里的挂起等待：按 DSH 0.3.0-rc.3 默认 profile 的行为，重启后 DSH 不会自动唤醒恢复出来的排队消息（除非启用了其可选的 `session-auto-resume` 层，或你再次向该会话发一条消息触发）；被触发的新回合在到达 pre-step 时仍按当前时刻重新判定：谷时放行、峰时继续挂起。
 - **提示消息**：挂起/恢复都会插入一条 `user/message`（`source.kind = "peakvalley"`、`form = "notice"`），在对话里显示为“上下文注入 peakvalley”。DSH 的会话日志要求首个 surface 节点必须是 `system/message`，所以**全新会话的第一次提问就被挂起**时，这两条提示（暂停 → 恢复）会随恢复后的回合一起写入日志，顺序仍为：暂停提示、恢复提示、你的消息、回复；已经进入过回合的会话则实时插入。
 - **状态文件**：`$DSH_HOME/storages/peakvalley/state.json`（默认 `~/.dsh/storages/peakvalley/state.json`），只记录与默认值不同的会话开关（`{"version":1,"sessions":{"<session-id>":false}}`），原子写入，文件损坏会被忽略并自动修复。
 
@@ -144,7 +154,7 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.0.tgz
 | `messages.resumedManual` | 见上 | 手动关闭开关 / 关闭插件时放行的提示 |
 | `tickMs` | `30000` | 兜底相位检查间隔（毫秒，范围 1000–3600000） |
 
-不合法或缺失的配置值会回退到默认值，插件不会因配置写错而崩溃。
+缺失或格式不合法的配置值会回退到默认值，空的 `peakDays` / `peakWindows` 表示不设峰时；插件不会因配置写错而崩溃。
 
 ## HTTP 接口（面板内部使用）
 
@@ -156,8 +166,10 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.0.tgz
 ## 兼容性与限制
 
 - 面向 DeepSeek Harness 0.3.0-rc.3（`engines.dsh: ">=0.3.0-rc.3 <0.4.0"`），不修改 DSH 核心、不依赖额外服务。
-- 只在“新回合 / 新消息”的边界生效；已经在执行的回合（含工具调用）不会被中断，这是设计目标而非缺陷。
-- 如果挂起期间你主动停止生成（abort），该回合并不会继续，也不会写入提示。
+- 只在“新回合 / 新消息”的边界生效；已经在执行的回合（含工具调用及中途 steer 消息）不会被中断，这是设计目标而非缺陷。
+- 如果挂起期间你主动停止生成（abort），该回合并不会继续；已写入的暂停提示会保留，不会再写入恢复提示。
+- 避免在峰时更新、重载或卸载插件：卸载/重载会释放内存里已挂起的回合，使它们在峰时直接继续，且新加载的插件不会再拦截同一个 pre-step。
+- 进程重启后的自动继续限制见上文“行为细节 → 自动恢复”。
 - 非 DeepSeek 模型会话完全不受影响。
 
 ## 开发与测试
@@ -178,7 +190,9 @@ lib/holidays.js    内置 2026/2027 法定节假日表
 lib/store.js       会话开关持久化（JSON 原子写）
 lib/controller.js  状态机：挂起/放行/宽限名单/提示
 cordis.patch.yml   插件 bundle 行
-locale/            中英文标题与描述
+icon.svg           插件图标（package.json ./icon）
+docs/              插件详情页单图与说明（meta.detail）
+locale/            中英文标题、描述与详情入口
 test/              单元测试
 ```
 

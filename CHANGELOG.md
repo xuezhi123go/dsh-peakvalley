@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.3 — 2026-12-17
+
+- Add an always-visible per-session quick switch in the composer tool row
+  (`conversation.input.left`, id `peakvalley-quick`, `role=switch`) so the
+  peak/off-peak switch is visible and clickable as soon as a session opens,
+  without opening the Session panel. It shows phase colour, on/off state and a
+  tooltip; non-DeepSeek sessions show "Unaffected" and are disabled, a globally
+  disabled plugin shows "Disabled", and load failures show "Retry".
+- Share one per-session store and one 4 s polling timer between the quick
+  switch and the Session panel card. Toggling in either place updates both
+  immediately (optimistic update, serialized `/peakvalley/toggle` POST,
+  rollback on error), keeping the existing per-session persistence and switch
+  semantics.
+- Declare `@deepseek-ai/dsh-client-ui-conversation` in `dsh.client.inject`
+  (the slot was verified against DSH 0.3.0-rc.3 and 0.3.0-rc.4 sources).
+- Expand the client tests to cover both slots, quick-switch rendering and
+  clicks, document-relative endpoints, shared state and a single polling timer,
+  and disabled non-DeepSeek/plugin-off states (53 tests total).
+- Update the Chinese and English READMEs; sync `package-lock.json` to 0.1.3.
+
 ## 0.1.2 — 2026-12-17
 
 - Restart compensation for requirement #6: remember sessions parked at peak in

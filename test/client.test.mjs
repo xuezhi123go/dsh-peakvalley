@@ -7,20 +7,46 @@ import path from 'node:path'
 
 const clientSource = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
 
+const flush = async () => {
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve))
+}
+
+function sameDeps(a, b) {
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!Object.is(a[i], b[i])) return false
+  }
+  return true
+}
+
 function createClientHarness(respond) {
   let definition
   const calls = []
+  const intervals = new Map()
+  const clearedIntervals = []
+  const registrations = []
+  const injected = []
+  const effectCleanups = []
+  let nextIntervalId = 1
+
   const sandbox = {
     window: { __ModuleLoader__: { load(d) { definition = d } } },
     encodeURIComponent,
-    setInterval: () => 1,
-    clearInterval: () => {},
+    setInterval: (fn, ms) => {
+      const id = nextIntervalId++
+      intervals.set(id, { fn, ms })
+      return id
+    },
+    clearInterval: id => {
+      clearedIntervals.push(id)
+      intervals.delete(id)
+    },
     setTimeout,
     clearTimeout,
     console,
     fetch: async (url, options) => {
       calls.push({ url, options })
-      const body = respond(url, options)
+      const body = await respond(url, options)
       return { ok: true, status: 200, json: async () => body }
     },
   }
@@ -28,112 +54,368 @@ function createClientHarness(respond) {
   vm.runInNewContext(clientSource, sandbox, { filename: 'client.js' })
   assert.ok(definition && typeof definition.factory === 'function')
 
-  // Minimal hooks runtime: cells persist across renders, effects run after each render.
-  const hookCells = new Map()
+  // Minimal multi-instance hooks runtime. Each component instance keeps its own
+  // hook cells; effects run after render and re-run only when deps change.
+  let currentInstance = null
   let hookIndex = 0
-  let pendingEffects = []
-  let cleanups = []
   const React = {
-    createElement(type, props, ...children) { return { type, props: props ?? {}, children } },
-    useState(initial) {
-      const i = hookIndex++
-      if (!hookCells.has(i)) hookCells.set(i, typeof initial === 'function' ? initial() : initial)
-      const set = value => {
-        const prev = hookCells.get(i)
-        hookCells.set(i, typeof value === 'function' ? value(prev) : value)
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: props ?? {},
+        children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false),
       }
-      return [hookCells.get(i), set]
+    },
+    useState(initial) {
+      const instance = currentInstance
+      const index = hookIndex++
+      if (!instance.cells.has(index)) {
+        instance.cells.set(index, { kind: 'state', value: typeof initial === 'function' ? initial() : initial })
+      }
+      const cell = instance.cells.get(index)
+      const setValue = value => {
+        const next = typeof value === 'function' ? value(cell.value) : value
+        if (!Object.is(next, cell.value)) cell.value = next
+      }
+      return [cell.value, setValue]
+    },
+    useEffect(fn, deps) {
+      const instance = currentInstance
+      const index = hookIndex++
+      let cell = instance.cells.get(index)
+      if (!cell) {
+        cell = { kind: 'effect', deps: undefined, cleanup: null, hasRun: false }
+        instance.cells.set(index, cell)
+      }
+      const changed = !cell.hasRun || deps === undefined || !sameDeps(cell.deps, deps)
+      if (changed) instance.pendingEffects.push({ cell, fn, deps })
     },
     useRef(initial) {
-      const i = hookIndex++
-      if (!hookCells.has(i)) hookCells.set(i, { current: initial })
-      return hookCells.get(i)
+      const instance = currentInstance
+      const index = hookIndex++
+      if (!instance.cells.has(index)) instance.cells.set(index, { kind: 'ref', current: initial })
+      return instance.cells.get(index)
     },
-    useCallback(fn) { hookIndex++; return fn },
-    useEffect(fn) { hookIndex++; pendingEffects.push(fn) },
   }
+
   const plugin = definition.factory(id => {
     if (id === 'react') return React
     throw new Error(`unexpected require: ${id}`)
   })
-  let Component
   const ctx = {
-    effect(fn) { const d = fn(); if (typeof d === 'function') cleanups.push(d) },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') effectCleanups.push(dispose)
+    },
     locale: { register: () => () => {}, bind: () => key => key },
     slots: {
-      inject(_name, cb) { cb() },
-      register(_meta, component) { Component = component; return () => {} },
+      inject(name, cb) {
+        injected.push(name)
+        cb()
+      },
+      register(meta, component) {
+        registrations.push({ meta, component })
+        return () => {}
+      },
     },
   }
   plugin.apply(ctx)
 
-  function render(props) {
+  const instances = new Map()
+
+  function renderInstance(instance) {
+    const previousInstance = currentInstance
+    const previousIndex = hookIndex
+    currentInstance = instance
     hookIndex = 0
-    pendingEffects = []
-    const tree = Component(props)
-    const effects = pendingEffects
-    pendingEffects = []
-    for (const fn of effects) {
-      const cleanup = fn()
-      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    instance.pendingEffects = []
+    let tree
+    try {
+      tree = instance.Component(instance.props)
+    } finally {
+      currentInstance = previousInstance
+      hookIndex = previousIndex
     }
+    const effects = instance.pendingEffects
+    instance.pendingEffects = []
+    for (const effect of effects) {
+      if (typeof effect.cell.cleanup === 'function') effect.cell.cleanup()
+      const cleanup = effect.fn()
+      effect.cell.cleanup = typeof cleanup === 'function' ? cleanup : null
+      effect.cell.deps = effect.deps
+      effect.cell.hasRun = true
+    }
+    instance.tree = tree
     return tree
   }
-  function dispose() {
-    for (const cleanup of cleanups.splice(0)) cleanup()
+
+  function mount(slotName, props = {}) {
+    const registration = registrations.find(item => item.meta.name === slotName)
+    assert.ok(registration, `slot ${slotName} should be registered`)
+    const instance = {
+      slotName,
+      Component: registration.component,
+      meta: registration.meta,
+      props,
+      cells: new Map(),
+      pendingEffects: [],
+      tree: null,
+    }
+    instances.set(slotName, instance)
+    return renderInstance(instance)
   }
-  return { calls, render, dispose }
+
+  function render(slotName) {
+    const instance = instances.get(slotName)
+    assert.ok(instance, `slot ${slotName} should be mounted`)
+    return renderInstance(instance)
+  }
+
+  function renderAll() {
+    const trees = {}
+    for (const [slotName, instance] of instances) trees[slotName] = renderInstance(instance)
+    return trees
+  }
+
+  function unmount(slotName) {
+    const instance = instances.get(slotName)
+    if (!instance) return
+    for (const cell of instance.cells.values()) {
+      if (cell.kind === 'effect' && typeof cell.cleanup === 'function') {
+        cell.cleanup()
+        cell.cleanup = null
+      }
+    }
+    instances.delete(slotName)
+  }
+
+  async function tickPoll() {
+    for (const interval of Array.from(intervals.values())) interval.fn()
+    await flush()
+  }
+
+  function dispose() {
+    for (const slotName of Array.from(instances.keys())) unmount(slotName)
+    for (const cleanup of effectCleanups.splice(0)) cleanup()
+  }
+
+  return {
+    calls,
+    intervals,
+    clearedIntervals,
+    registrations,
+    injected,
+    mount,
+    render,
+    renderAll,
+    unmount,
+    tickPoll,
+    dispose,
+  }
+}
+
+function findAll(node, predicate, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const child of node) findAll(child, predicate, out)
+    return out
+  }
+  if (predicate(node)) out.push(node)
+  for (const child of node.children ?? []) findAll(child, predicate, out)
+  return out
 }
 
 function find(node, predicate) {
-  if (!node || typeof node !== 'object') return null
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = find(child, predicate)
-      if (found) return found
-    }
-    return null
-  }
-  if (predicate(node)) return node
-  for (const child of node.children ?? []) {
-    const found = find(child, predicate)
-    if (found) return found
-  }
-  return null
+  return findAll(node, predicate)[0] ?? null
 }
 
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+function collectText(node) {
+  if (typeof node === 'string') return node
+  if (!node || typeof node !== 'object') return ''
+  return (node.children ?? []).map(collectText).join(' ')
 }
 
-test('client uses document-relative state and toggle endpoints (works under a reverse-proxy mount)', async () => {
-  const state = { ok: true, pluginEnabled: true, enabled: true, phase: 'peak', held: false, heldCount: 0, deepseek: true, window: { start: '09:00', end: '12:00' }, next: { label: '12:00' } }
+function isQuickSwitch(node) {
+  return node.type === 'button' && node.props.role === 'switch' && Object.hasOwn(node.props, 'data-peakvalley-quick')
+}
+
+function isPanelSwitch(node) {
+  return node.type === 'button' && node.props.role === 'switch' && !Object.hasOwn(node.props, 'data-peakvalley-quick')
+}
+
+const translate = (key, vars) => vars ? `${key}:${JSON.stringify(vars)}` : key
+
+const baseState = {
+  ok: true,
+  pluginEnabled: true,
+  enabled: true,
+  phase: 'peak',
+  held: false,
+  heldCount: 0,
+  deepseek: true,
+  window: { start: '09:00', end: '12:00' },
+  next: { label: '12:00' },
+}
+
+test('client registers the quick composer switch and the session-panel section', () => {
+  const harness = createClientHarness(() => baseState)
+  assert.deepEqual(harness.injected, ['conversation.session.panel.section', 'conversation.input.left'])
+  const section = harness.registrations.find(item => item.meta.name === 'conversation.session.panel.section')
+  const quick = harness.registrations.find(item => item.meta.name === 'conversation.input.left')
+  assert.equal(section.meta.id, 'peakvalley')
+  assert.equal(section.meta.order, 40)
+  assert.equal(section.meta.locale, 'peakvalley')
+  assert.equal(quick.meta.id, 'peakvalley-quick')
+  assert.equal(quick.meta.locale, 'peakvalley')
+  assert.equal(quick.meta.name, 'conversation.input.left')
+  harness.dispose()
+})
+
+test('quick switch renders in conversation.input.left and uses document-relative endpoints under a proxy mount', async () => {
   const harness = createClientHarness((url, options) => {
-    if (options && options.method === 'POST') return { ...state, enabled: false }
-    return state
+    if (options && options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      return { ...baseState, enabled: body.enabled }
+    }
+    return baseState
   })
-  const props = { sessionId: 'sess/1', t: (key, vars) => vars ? `${key}:${JSON.stringify(vars)}` : key }
+  const props = { sessionId: 'sess/1', t: translate }
 
-  harness.render(props)
+  const tree = harness.mount('conversation.input.left', props)
   await flush()
-  const tree = harness.render(props)
-  await flush()
+  const rendered = harness.render('conversation.input.left')
+  const quick = find(rendered, isQuickSwitch)
+  assert.ok(quick, 'quick switch should render')
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(quick.props.title, 'phase.peak · toggle.desc.on')
+  assert.match(collectText(rendered), /quick\.label/)
+  assert.match(collectText(rendered), /quick\.state\.on/)
 
   assert.equal(harness.calls[0].url, 'peakvalley/state?session=sess%2F1')
   assert.equal(harness.calls[0].url.startsWith('/'), false)
   assert.equal(/(?:https?:)?\/\//.test(harness.calls[0].url), false)
-  // relative URLs keep the document's mount prefix instead of escaping to origin root
   assert.equal(new URL(harness.calls[0].url, 'https://gateway.example/proxy/dsh/').pathname, '/proxy/dsh/peakvalley/state')
 
-  const toggle = find(tree, node => node.type === 'button' && node.props.role === 'switch')
-  assert.ok(toggle, 'toggle switch should render after state loads')
-  await toggle.props.onClick()
+  const before = harness.calls.length
+  await quick.props.onClick()
   await flush()
-  const post = harness.calls.find(call => call.options && call.options.method === 'POST')
-  assert.ok(post, 'toggle should POST to the relative endpoint')
+  const post = harness.calls.slice(before).find(call => call.options && call.options.method === 'POST')
+  assert.ok(post, 'quick switch should POST to the relative toggle endpoint')
   assert.equal(post.url, 'peakvalley/toggle')
   assert.equal(post.url.startsWith('/'), false)
   assert.equal(new URL(post.url, 'https://gateway.example/proxy/dsh/').pathname, '/proxy/dsh/peakvalley/toggle')
-  assert.equal(JSON.parse(post.options.body).session, 'sess/1')
+  assert.deepEqual(JSON.parse(post.options.body), { session: 'sess/1', enabled: false })
+
+  const after = harness.render('conversation.input.left')
+  assert.equal(find(after, isQuickSwitch).props['aria-checked'], false)
+  assert.equal(find(after, isQuickSwitch).props['data-peakvalley-status'], 'quick.state.off')
+  harness.dispose()
+})
+
+test('quick switch and panel card share state so a click in either place updates both', async () => {
+  let remoteEnabled = true
+  const harness = createClientHarness((url, options) => {
+    if (options && options.method === 'POST') {
+      remoteEnabled = JSON.parse(options.body).enabled
+    }
+    return { ...baseState, enabled: remoteEnabled }
+  })
+  const props = { sessionId: 'sess-1', t: translate }
+  harness.mount('conversation.session.panel.section', props)
+  harness.mount('conversation.input.left', props)
+  await flush()
+  let trees = harness.renderAll()
+
+  let quick = find(trees['conversation.input.left'], isQuickSwitch)
+  let panel = find(trees['conversation.session.panel.section'], isPanelSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(panel.props['aria-checked'], true)
+
+  await quick.props.onClick()
+  await flush()
+  trees = harness.renderAll()
+  quick = find(trees['conversation.input.left'], isQuickSwitch)
+  panel = find(trees['conversation.session.panel.section'], isPanelSwitch)
+  assert.equal(quick.props['aria-checked'], false)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.off')
+  assert.equal(panel.props['aria-checked'], false)
+  assert.equal(JSON.parse(harness.calls.find(call => call.options?.method === 'POST').options.body).enabled, false)
+
+  await panel.props.onClick()
+  await flush()
+  trees = harness.renderAll()
+  quick = find(trees['conversation.input.left'], isQuickSwitch)
+  panel = find(trees['conversation.session.panel.section'], isPanelSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(panel.props['aria-checked'], true)
+  const posts = harness.calls.filter(call => call.options?.method === 'POST')
+  assert.equal(posts.length, 2)
+  assert.equal(JSON.parse(posts[1].options.body).enabled, true)
+  harness.dispose()
+})
+
+test('both views share one 4 s poll per session and stay in sync with remote state', async () => {
+  let remote = { ...baseState }
+  const harness = createClientHarness(() => remote)
+  const props = { sessionId: 'sess-2', t: translate }
+  harness.mount('conversation.session.panel.section', props)
+  harness.mount('conversation.input.left', props)
+  await flush()
+  assert.equal(harness.intervals.size, 1)
+  assert.equal(Array.from(harness.intervals.values())[0].ms, 4000)
+  assert.equal(harness.calls.filter(call => call.url.startsWith('peakvalley/state')).length, 1)
+
+  remote = { ...remote, phase: 'offpeak', enabled: false, next: { label: '09:00' } }
+  await harness.tickPoll()
+  const trees = harness.renderAll()
+  const quick = find(trees['conversation.input.left'], isQuickSwitch)
+  const panel = find(trees['conversation.session.panel.section'], isPanelSwitch)
+  assert.equal(quick.props['aria-checked'], false)
+  assert.equal(quick.props['data-peakvalley-phase'], 'offpeak')
+  assert.equal(panel.props['aria-checked'], false)
+  assert.match(collectText(trees['conversation.session.panel.section']), /phase\.offpeak\.next/)
+  assert.equal(harness.calls.filter(call => call.url.startsWith('peakvalley/state')).length, 2)
+
+  harness.unmount('conversation.input.left')
+  assert.equal(harness.intervals.size, 1)
+  harness.unmount('conversation.session.panel.section')
+  assert.equal(harness.intervals.size, 0)
+  assert.equal(harness.clearedIntervals.length, 1)
+  harness.dispose()
+})
+
+test('non-DeepSeek sessions show the quick switch as disabled/unaffected and do not toggle', async () => {
+  const harness = createClientHarness(() => ({ ...baseState, deepseek: false }))
+  const props = { sessionId: 'sess-other', t: translate }
+  harness.mount('conversation.session.panel.section', props)
+  harness.mount('conversation.input.left', props)
+  await flush()
+  const trees = harness.renderAll()
+  const quick = find(trees['conversation.input.left'], isQuickSwitch)
+  assert.equal(quick.props.disabled, true)
+  assert.equal(quick.props['aria-label'], 'quick.aria.unaffected')
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.unaffected')
+  assert.match(collectText(trees['conversation.input.left']), /quick\.state\.unaffected/)
+  await quick.props.onClick()
+  await flush()
+  assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)
+  // The panel keeps its existing detail behavior and still shows the model scope hint.
+  assert.match(collectText(trees['conversation.session.panel.section']), /scope\.other/)
+  harness.dispose()
+})
+
+test('quick switch is disabled with a clear state when the plugin is turned off globally', async () => {
+  const harness = createClientHarness(() => ({ ...baseState, pluginEnabled: false }))
+  const props = { sessionId: 'sess-off', t: translate }
+  harness.mount('conversation.input.left', props)
+  await flush()
+  const tree = harness.render('conversation.input.left')
+  const quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props.disabled, true)
+  assert.equal(quick.props['aria-label'], 'quick.aria.disabled')
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.disabled')
+  await quick.props.onClick()
+  await flush()
+  assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)
   harness.dispose()
 })

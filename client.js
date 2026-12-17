@@ -1,22 +1,42 @@
 /**
  * dsh-peakvalley — browser half.
  *
- * Adds a "峰谷调度" section to the Session panel (conversation.session.panel.section)
- * with the current phase and the per-session switch button. Data comes from the
- * host half's peakvalley HTTP routes (document-relative same-origin fetch, so
- * the page base — root, a reverse-proxy mount, or a remote gateway — resolves).
+ * Registers two entries that share one per-session store and the host's
+ * document-relative peakvalley HTTP routes:
+ *  - conversation.input.left: a compact always-visible quick switch in the
+ *    composer tool row (no need to open the Session panel);
+ *  - conversation.session.panel.section: the detailed "峰谷调度" card in the
+ *    Session panel.
+ *
+ * Both views subscribe to the same state and one 4 s poll per session, and
+ * either switch updates both immediately. A session whose model is not
+ * DeepSeek shows as unaffected and its quick switch is disabled.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-peakvalley',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useRef, useState } = React
+    const { useEffect, useState } = React
 
     const NS = 'peakvalley'
+    const POLL_MS = 4000
 
     const zh = {
       'section.label': '峰谷调度',
+      'quick.label': '峰谷',
+      'quick.state.on': '开',
+      'quick.state.off': '关',
+      'quick.state.unaffected': '不受影响',
+      'quick.state.disabled': '已停用',
+      'quick.state.loading': '读取中',
+      'quick.state.error': '重试',
+      'quick.aria.on': '峰谷调度已开启，点击关闭本会话的峰时自动暂停',
+      'quick.aria.off': '峰谷调度已关闭，点击开启本会话的峰时自动暂停',
+      'quick.aria.unaffected': '当前会话不是 DeepSeek 模型，峰谷调度不受影响',
+      'quick.aria.disabled': '峰谷调度插件已停用',
+      'quick.aria.loading': '正在读取峰谷调度状态',
+      'quick.aria.error': '峰谷调度状态读取失败，点击重试',
       'phase.peak': '峰时',
       'phase.offpeak': '谷时',
       'phase.peak.ends': '{when} 后进入谷时',
@@ -37,6 +57,19 @@ window.__ModuleLoader__.load({
     }
     const en = {
       'section.label': 'Peak / off-peak',
+      'quick.label': 'Peak',
+      'quick.state.on': 'On',
+      'quick.state.off': 'Off',
+      'quick.state.unaffected': 'Unaffected',
+      'quick.state.disabled': 'Disabled',
+      'quick.state.loading': 'Loading…',
+      'quick.state.error': 'Retry',
+      'quick.aria.on': 'Peak pause is on; click to turn off automatic peak-hour pause for this session',
+      'quick.aria.off': 'Peak pause is off; click to turn on automatic peak-hour pause for this session',
+      'quick.aria.unaffected': 'This session is not on a DeepSeek model and is unaffected by peak scheduling',
+      'quick.aria.disabled': 'The peak scheduler plugin is disabled',
+      'quick.aria.loading': 'Loading peak scheduler status',
+      'quick.aria.error': 'Could not load peak scheduler status; click to retry',
       'phase.peak': 'Peak hours',
       'phase.offpeak': 'Off-peak',
       'phase.peak.ends': 'Off-peak at {when}',
@@ -60,6 +93,126 @@ window.__ModuleLoader__.load({
       const res = await fetch(url, { credentials: 'same-origin', headers: { accept: 'application/json' } })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return res.json()
+    }
+
+    function errorText(err) {
+      return String(err && err.message ? err.message : err)
+    }
+
+    // Shared per-session store: both slot components read and mutate the same
+    // entry, so a toggle in one place is reflected immediately in the other.
+    const entries = new Map()
+
+    function entryFor(sessionId) {
+      let entry = entries.get(sessionId)
+      if (!entry) {
+        entry = {
+          sessionId,
+          state: null,
+          error: null,
+          busy: false,
+          inFlight: null,
+          timer: null,
+          subscribers: 0,
+          listeners: new Set(),
+          mutationSeq: 0,
+        }
+        entries.set(sessionId, entry)
+      }
+      return entry
+    }
+
+    function emit(entry) {
+      for (const listener of Array.from(entry.listeners)) {
+        try {
+          listener()
+        } catch {
+          // a stale listener should never break the shared store
+        }
+      }
+    }
+
+    function loadEntry(entry) {
+      if (!entry.sessionId || entry.busy) return Promise.resolve()
+      if (entry.inFlight) return entry.inFlight
+      const seq = entry.mutationSeq
+      let request
+      request = (async () => {
+        try {
+          const data = await getJson(`peakvalley/state?session=${encodeURIComponent(entry.sessionId)}`)
+          if (seq === entry.mutationSeq && !entry.busy && data && typeof data === 'object') {
+            entry.state = data
+            entry.error = null
+          }
+        } catch (err) {
+          if (seq === entry.mutationSeq && !entry.busy) entry.error = errorText(err)
+        } finally {
+          if (entry.inFlight === request) entry.inFlight = null
+          emit(entry)
+        }
+      })()
+      entry.inFlight = request
+      return request
+    }
+
+    async function toggleEntry(entry) {
+      if (!entry.sessionId || entry.busy || !entry.state || entry.state.pluginEnabled === false) return
+      const previous = entry.state
+      const desired = previous.enabled !== true
+      entry.busy = true
+      entry.mutationSeq += 1
+      const seq = entry.mutationSeq
+      entry.error = null
+      entry.state = { ...previous, enabled: desired }
+      emit(entry)
+      try {
+        const res = await fetch('peakvalley/toggle', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ session: entry.sessionId, enabled: desired }),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = await res.json()
+        if (seq === entry.mutationSeq) {
+          entry.state = data && typeof data === 'object' ? data : { ...previous, enabled: desired }
+          entry.error = null
+        }
+      } catch (err) {
+        if (seq === entry.mutationSeq) {
+          entry.state = previous
+          entry.error = errorText(err)
+        }
+      } finally {
+        if (seq === entry.mutationSeq) entry.busy = false
+        emit(entry)
+      }
+    }
+
+    function usePeakValleyState(sessionId) {
+      const entry = entryFor(sessionId || '')
+      const [, setTick] = useState(0)
+      useEffect(() => {
+        if (!sessionId) return undefined
+        const onUpdate = () => setTick(value => (value + 1) % 1000000)
+        entry.listeners.add(onUpdate)
+        entry.subscribers += 1
+        if (entry.subscribers === 1) {
+          loadEntry(entry)
+          entry.timer = setInterval(() => { loadEntry(entry) }, POLL_MS)
+        } else if (!entry.inFlight && !entry.busy && !entry.state) {
+          loadEntry(entry)
+        }
+        return () => {
+          entry.listeners.delete(onUpdate)
+          entry.subscribers = Math.max(0, entry.subscribers - 1)
+          if (entry.subscribers === 0 && entry.timer !== null) {
+            clearInterval(entry.timer)
+            entry.timer = null
+          }
+        }
+      }, [entry, sessionId])
+      return entry
     }
 
     const styles = {
@@ -90,60 +243,24 @@ window.__ModuleLoader__.load({
         border: 'none', background: 'transparent', padding: 0, cursor: 'pointer',
         color: 'var(--dsw-alias-state-business-primary, #3b82f6)', font: 'inherit',
       },
+      quickButton: {
+        display: 'inline-flex', alignItems: 'center', gap: '6px', flex: 'none',
+        height: '28px', padding: '0 10px', borderRadius: '999px',
+        border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.28))',
+        background: 'transparent', color: 'var(--dsw-alias-label-primary, inherit)',
+        fontSize: '12px', lineHeight: 1, whiteSpace: 'nowrap', font: 'inherit',
+        transition: 'opacity 120ms ease, background 120ms ease',
+      },
+      quickLabel: { fontWeight: 500 },
+      quickState: { color: 'var(--dsw-alias-label-secondary, #6b7280)' },
     }
 
     function PeakValleySection(props) {
       const { sessionId, t } = props
       const translate = typeof t === 'function' ? t : key => key
-      const [state, setState] = useState(null)
-      const [error, setError] = useState(null)
-      const [busy, setBusy] = useState(false)
-      const aliveRef = useRef(true)
-
-      const load = useCallback(async () => {
-        try {
-          const data = await getJson(`peakvalley/state?session=${encodeURIComponent(sessionId)}`)
-          if (aliveRef.current) {
-            setState(data)
-            setError(null)
-          }
-        } catch (err) {
-          if (aliveRef.current) setError(String(err && err.message ? err.message : err))
-        }
-      }, [sessionId])
-
-      useEffect(() => {
-        aliveRef.current = true
-        load()
-        const timer = setInterval(load, 4000)
-        return () => {
-          aliveRef.current = false
-          clearInterval(timer)
-        }
-      }, [load])
-
-      const onToggle = useCallback(async () => {
-        if (!state || busy) return
-        setBusy(true)
-        try {
-          const res = await fetch('peakvalley/toggle', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({ session: sessionId, enabled: !state.enabled }),
-          })
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
-          const data = await res.json()
-          if (aliveRef.current) {
-            setState(data)
-            setError(null)
-          }
-        } catch (err) {
-          if (aliveRef.current) setError(String(err && err.message ? err.message : err))
-        } finally {
-          if (aliveRef.current) setBusy(false)
-        }
-      }, [sessionId, state, busy])
+      const entry = usePeakValleyState(sessionId)
+      if (!sessionId) return null
+      const { state, error, busy } = entry
 
       if (!state) {
         return h('div', { style: styles.root, 'data-peakvalley-section': '' },
@@ -152,7 +269,7 @@ window.__ModuleLoader__.load({
               ? h('span', { style: styles.secondary }, translate('state.error'))
               : h('span', { style: styles.muted }, translate('state.loading')),
             error
-              ? h('button', { type: 'button', style: styles.retry, onClick: load }, translate('state.retry'))
+              ? h('button', { type: 'button', style: styles.retry, onClick: () => loadEntry(entry) }, translate('state.retry'))
               : null,
           ),
         )
@@ -203,7 +320,7 @@ window.__ModuleLoader__.load({
             'aria-disabled': !state.pluginEnabled,
             disabled: busy || state.pluginEnabled === false,
             style: { ...styles.switchButton(enabled && state.pluginEnabled !== false), opacity: state.pluginEnabled === false ? 0.45 : 1 },
-            onClick: onToggle,
+            onClick: () => toggleEntry(entry),
           }, h('span', { style: styles.thumb(enabled && state.pluginEnabled !== false), 'aria-hidden': true })),
         ),
         h('div', { style: { ...styles.row, ...styles.muted } },
@@ -216,10 +333,78 @@ window.__ModuleLoader__.load({
         error
           ? h('div', { style: { ...styles.row, ...styles.secondary } },
             h('span', null, translate('state.error')),
-            h('button', { type: 'button', style: styles.retry, onClick: load }, translate('state.retry')),
+            h('button', { type: 'button', style: styles.retry, onClick: () => loadEntry(entry) }, translate('state.retry')),
           )
           : null,
       )
+    }
+
+    function PeakValleyQuickToggle(props) {
+      const { sessionId, t } = props
+      const translate = typeof t === 'function' ? t : key => key
+      const entry = usePeakValleyState(sessionId)
+      if (!sessionId) return null
+      const { state, error, busy } = entry
+
+      const loading = !state
+      const pluginDisabled = !!state && state.pluginEnabled === false
+      const unaffected = !!state && state.deepseek === false
+      const canRetry = loading && !!error
+      const disabled = loading ? !canRetry : (busy || pluginDisabled || unaffected)
+      const enabled = !!state && state.enabled === true
+      const peak = !!state && state.phase === 'peak'
+
+      let statusKey
+      if (loading) statusKey = canRetry ? 'quick.state.error' : 'quick.state.loading'
+      else if (pluginDisabled) statusKey = 'quick.state.disabled'
+      else if (unaffected) statusKey = 'quick.state.unaffected'
+      else statusKey = enabled ? 'quick.state.on' : 'quick.state.off'
+
+      let ariaKey
+      if (loading) ariaKey = canRetry ? 'quick.aria.error' : 'quick.aria.loading'
+      else if (pluginDisabled) ariaKey = 'quick.aria.disabled'
+      else if (unaffected) ariaKey = 'quick.aria.unaffected'
+      else ariaKey = enabled ? 'quick.aria.on' : 'quick.aria.off'
+
+      let title
+      if (loading) {
+        title = canRetry ? `${translate('state.error')}: ${error}` : translate('state.loading')
+      } else {
+        const phase = peak ? translate('phase.peak') : translate('phase.offpeak')
+        if (unaffected) title = `${phase} · ${translate('scope.other')}`
+        else if (pluginDisabled) title = translate('quick.state.disabled')
+        else title = `${phase} · ${translate(enabled ? 'toggle.desc.on' : 'toggle.desc.off')}`
+      }
+
+      const dotColor = !state || unaffected || pluginDisabled
+        ? 'var(--dsw-alias-label-tertiary, #8a8f98)'
+        : peak
+          ? 'var(--dsw-alias-state-warn-primary, #d97706)'
+          : 'var(--dsw-alias-state-success-primary, #16a34a)'
+
+      const onClick = () => {
+        if (canRetry) return loadEntry(entry)
+        if (disabled) return undefined
+        return toggleEntry(entry)
+      }
+
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': state ? enabled : false,
+        'aria-label': translate(ariaKey),
+        'aria-busy': busy ? 'true' : undefined,
+        'data-peakvalley-quick': '',
+        'data-peakvalley-status': statusKey,
+        'data-peakvalley-phase': state && state.phase ? state.phase : undefined,
+        disabled,
+        title,
+        style: { ...styles.quickButton, opacity: disabled && !canRetry ? 0.55 : 1, cursor: disabled ? 'default' : 'pointer' },
+        onClick,
+      },
+      h('span', { style: { ...styles.dot, width: '7px', height: '7px', background: dotColor }, 'aria-hidden': true }),
+      h('span', { style: styles.quickLabel }, translate('quick.label')),
+      h('span', { style: styles.quickState }, translate(statusKey)))
     }
 
     return {
@@ -234,6 +419,12 @@ window.__ModuleLoader__.load({
           label: () => t('section.label'),
           locale: NS,
         }, PeakValleySection))
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'peakvalley-quick',
+          order: 20,
+          locale: NS,
+        }, PeakValleyQuickToggle))
       },
     }
   },

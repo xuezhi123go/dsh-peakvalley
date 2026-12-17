@@ -4,7 +4,7 @@
 
 在 DeepSeek 官方**峰时**，自动暂停 DeepSeek 模型会话的**新回合**（不发出模型请求、不消耗 token）；正在进行中的回合照常跑完、不打断工具调用；一旦进入**谷时**（空闲价时段），被挂起的消息自动继续处理，无需任何确认。
 
-每个会话都有独立的开关（默认开启，重启后保留），可以在会话面板里点一下切换，也可以用斜杠命令 `/peakvalley`。
+每个会话都有独立的开关（默认开启，重启后保留）：进入会话后，输入区工具行左侧会常驻一个紧凑的「峰谷 开/关」快捷开关，点一下立即生效；打开会话面板的「峰谷调度」卡片也能切换，两处状态实时一致。也可以用斜杠命令 `/peakvalley`。
 
 > 社区插件，非 DeepSeek 官方出品。时段口径以 [DeepSeek 官方 API 定价页](https://api-docs.deepseek.com/zh-cn/quick_start/pricing) 为准，如官方调整，可用配置覆盖。
 
@@ -15,6 +15,7 @@
 - **谷时自动继续**：边界定时器（分段最长 10 分钟重算）+ 30 秒兜底心跳 + 每次 pre-step 即时判定；休眠唤醒、时钟跳变和进程重启后都会按当前时刻重新判定并自动放行（重启补偿见“行为细节 → 自动恢复”）。
 - **只影响 DeepSeek 模型会话**：按 `provider` 或 `model` 的不区分大小写子串判定（默认 `deepseek`），官方通道和第三方网关上的 DeepSeek 模型都覆盖，其他模型完全不受影响。
 - **会话级开关**：默认开启，按会话分别持久化到 `$DSH_HOME/storages/peakvalley/state.json`。
+- **输入区快捷开关**：进入会话即可在输入区工具行（`conversation.input.left` slot）看到并切换本会话开关，无需打开会话面板；与面板卡片共享同一份状态和轮询，非 DeepSeek 会话显示「不受影响」并禁用。
 - **会话内提示**：挂起/恢复时在对话里插入一条简短提示（显示为“上下文注入 peakvalley …”）。
 - **时间表、文案全可配**：时区、星期、峰时窗口、节假日（内置 2026/2027 法定节假日表，可追加）、“是否算 DeepSeek 模型”的匹配串、提示文案。
 
@@ -35,10 +36,10 @@ DeepSeek 官方 API 价格页（北京时间）：
 
 ### DeepSeek Harness Desktop（推荐）
 
-打开 DeepSeek Harness Desktop → **Plugins（插件）→ Add plugin**，填入下方 Release 包地址，或选择已下载到本地的 `dsh-peakvalley-0.1.2.tgz`，按界面提示完成安装并按需重启 DSH。桌面端自己管理保留的 `desktop` profile，通过插件管理器安装能确保装进正在使用的 profile 并由应用触发重载。
+打开 DeepSeek Harness Desktop → **Plugins（插件）→ Add plugin**，填入下方 Release 包地址，或选择已下载到本地的 `dsh-peakvalley-0.1.3.tgz`，按界面提示完成安装并按需重启 DSH。桌面端自己管理保留的 `desktop` profile，通过插件管理器安装能确保装进正在使用的 profile 并由应用触发重载。
 
 ```text
-https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.2/dsh-peakvalley-0.1.2.tgz
+https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.3/dsh-peakvalley-0.1.3.tgz
 ```
 
 ### 命令行（`dsh web` / CLI / 其他 profile）
@@ -47,10 +48,10 @@ https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.2/dsh-peakv
 
 ```bash
 # GitHub Release 里的预构建包
-dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.2/dsh-peakvalley-0.1.2.tgz
+dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.3/dsh-peakvalley-0.1.3.tgz
 
-# 或直接从发布页下载 dsh-peakvalley-0.1.2.tgz 后本地安装
-dsh plugin --profile desktop add ./dsh-peakvalley-0.1.2.tgz
+# 或直接从发布页下载 dsh-peakvalley-0.1.3.tgz 后本地安装
+dsh plugin --profile desktop add ./dsh-peakvalley-0.1.3.tgz
 ```
 
 `dsh plugin add` 会把插件写入 profile 的 `dependencies`，并因为包内声明了 `dsh.bundle.patch` 自动加入 `dsh.profile.bundles`；插件自带的 `cordis.patch.yml` 会把插件行插入配置树，无需手工编辑 `cordis.patch.yml`。装完后重新启动对应的 DSH 实例即可生效。
@@ -63,7 +64,7 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.2.tgz
 ```json
 {
   "dependencies": {
-    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.2/dsh-peakvalley-0.1.2.tgz"
+    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.3/dsh-peakvalley-0.1.3.tgz"
   },
   "dsh": {
     "profile": {
@@ -82,7 +83,17 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.2.tgz
 
 ## 使用
 
+### 输入区快捷开关
+
+进入任意会话，输入框左下方工具行（加号、权限、Plan 控件之后）常驻一个紧凑的 **峰谷 开** / **峰谷 关** 按钮（DSH slot `conversation.input.left`，`role=switch`），不需要先打开会话面板：
+
+- 圆点颜色表示当前阶段：峰时橙色、谷时绿色；悬停可看当前阶段和开关说明；
+- 点击立即切换本会话开关，与「会话面板 → 峰谷调度」卡片共用同一份会话状态和 `/peakvalley/state`、`/peakvalley/toggle` 接口，两处同步刷新（每会话只保留一个 4 秒轮询）；
+- 非 DeepSeek 模型会话显示「峰谷 不受影响」并禁用；插件总开关关闭时显示「峰谷 已停用」；状态读取失败时显示「峰谷 重试」，点击可重试。
+
 ### 会话面板卡片
+
+「会话面板 → 峰谷调度」作为详细视图保留，与输入区快捷开关显示同一份状态：
 
 打开任意会话 → 顶部 **会话面板** → **峰谷调度**：
 
@@ -156,7 +167,7 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.2.tgz
 
 缺失或格式不合法的配置值会回退到默认值，空的 `peakDays` / `peakWindows` 表示不设峰时；插件不会因配置写错而崩溃。
 
-## HTTP 接口（面板内部使用）
+## HTTP 接口（快捷开关与面板卡片共用）
 
 宿主的 `webServer` 上注册了前缀路由 `/peakvalley`（与 Web UI 同源、同一套登录 Cookie）：
 
@@ -165,7 +176,7 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.2.tgz
 
 ## 兼容性与限制
 
-- 面向 DeepSeek Harness 0.3.0-rc.3（`engines.dsh: ">=0.3.0-rc.3 <0.4.0"`），不修改 DSH 核心、不依赖额外服务。
+- 面向 DeepSeek Harness 0.3.0-rc.3 及以上（`engines.dsh: ">=0.3.0-rc.3 <0.4.0"`，已核对 rc.3/rc.4 的 `conversation.input.left` slot 与 props），不修改 DSH 核心、不依赖额外服务。
 - 只在“新回合 / 新消息”的边界生效；已经在执行的回合（含工具调用及中途 steer 消息）不会被中断，这是设计目标而非缺陷。
 - 如果挂起期间你主动停止生成（abort），该回合并不会继续；已写入的暂停提示会保留，不会再写入恢复提示。
 - 避免在峰时更新、重载或卸载插件：卸载/重载会释放内存里已挂起的回合，使它们在峰时直接继续，且新加载的插件不会再拦截同一个 pre-step。
@@ -176,7 +187,8 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.2.tgz
 
 ```bash
 npm install
-npm test        # node --test：48 个用例（时间表运算、状态持久化、控制器状态机、重启补偿、system-head latch、client 相对路径）
+npm test        # node --test：53 个用例（时间表运算、状态持久化、控制器状态机、重启补偿、system-head latch、client 双 slot/快捷开关共享状态与相对路径）
+```
 
 ### 重启补偿的验证方法
 
@@ -185,7 +197,7 @@ npm test        # node --test：48 个用例（时间表运算、状态持久化
 ```bash
 export DSH_HOME=/tmp/pv-home
 dsh --profile pvmk --from-default-profile headless --dump-config
-dsh plugin --profile pvmk add ./dsh-peakvalley-0.1.2.tgz
+dsh plugin --profile pvmk add ./dsh-peakvalley-0.1.3.tgz
 # 1) 把 pvmk 的 cordis.patch.yml 配成全天峰时，后台运行一次 headless 提问并在挂起后 kill -9：
 #    此时 state.json 出现 parked: ["<session-id>"]
 # 2) 把 pvmk 改成谷时配置（或跨过峰时边界），用同一 DSH_HOME 重新启动/恢复该会话：
@@ -193,13 +205,12 @@ dsh plugin --profile pvmk add ./dsh-peakvalley-0.1.2.tgz
 ```
 
 单测 `test/controller.test.mjs` 的 `recovery:` 用例覆盖了谷时立即唤醒、峰时等待边界、非 DeepSeek 跳过、关闭会话开关的行为。
-```
 
 目录结构：
 
 ```
 index.js           宿主入口：Config schema、控制器接线、/peakvalley 路由与命令
-client.js          浏览器端：会话面板“峰谷调度”卡片
+client.js          浏览器端：输入区“峰谷”快捷开关 + 会话面板“峰谷调度”卡片（共享状态）
 lib/config.js      默认配置、合并与 DeepSeek 判定
 lib/schedule.js    纯时间逻辑：峰谷相位、下一个边界、节假日
 lib/holidays.js    内置 2026/2027 法定节假日表

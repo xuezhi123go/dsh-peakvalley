@@ -1,6 +1,6 @@
 {
   "name": "dsh-peakvalley",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "DeepSeek peak/off-peak scheduler for DeepSeek Harness (DSH): parks new DeepSeek turns during DeepSeek's peak hours and resumes them automatically off-peak, with a persisted per-session switch.",
   "license": "MIT",
   "author": "yixuezhi (https://github.com/xuezhi123go)",

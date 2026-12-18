@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
       'quick.label': '峰谷',
       'quick.state.on': '开',
       'quick.state.off': '关',
+      'quick.state.paused': '已暂停',
       'quick.state.unaffected': '不受影响',
       'quick.state.disabled': '已停用',
       'quick.state.loading': '读取中',
@@ -35,6 +36,10 @@ window.__ModuleLoader__.load({
       'quick.state.toggleFailed': '失败',
       'quick.aria.on': '峰谷调度已开启，点击关闭本会话的峰时自动暂停',
       'quick.aria.off': '峰谷调度已关闭，点击开启本会话的峰时自动暂停',
+      'quick.aria.paused': '峰时已暂停，{when} 后自动继续；点击关闭本会话的峰时自动暂停并立即继续',
+      'quick.aria.pausedNoTime': '峰时已暂停；点击关闭本会话的峰时自动暂停并立即继续',
+      'quick.title.paused': '峰时已暂停：{count} 个新回合等待中，{when} 后自动继续；点击关闭峰时暂停并立即继续',
+      'quick.title.pausedNoTime': '峰时已暂停：{count} 个新回合等待中；点击关闭峰时暂停并立即继续',
       'quick.aria.unaffected': '当前会话不是 DeepSeek 模型，峰谷调度不受影响',
       'quick.aria.disabled': '峰谷调度插件已停用',
       'quick.aria.loading': '正在读取峰谷调度状态',
@@ -47,8 +52,8 @@ window.__ModuleLoader__.load({
       'phase.peak.ends': '{when} 后进入谷时',
       'phase.offpeak.next': '下次峰时 {when}',
       'phase.offpeak.none': '暂无后续峰时',
-      'held.count': '已挂起 {count} 个新回合',
-      'held.auto': '{when} 自动继续',
+      'held.count': '已暂停 {count} 个新回合',
+      'held.auto': '{when} 后自动继续',
       'toggle.label': '峰时自动暂停',
       'toggle.desc.on': '已开启：峰时的新消息会在谷时自动继续',
       'toggle.desc.off': '已关闭：本会话不受峰谷影响',
@@ -65,6 +70,7 @@ window.__ModuleLoader__.load({
       'quick.label': 'Peak',
       'quick.state.on': 'On',
       'quick.state.off': 'Off',
+      'quick.state.paused': 'Paused',
       'quick.state.unaffected': 'Unaffected',
       'quick.state.disabled': 'Disabled',
       'quick.state.loading': 'Loading…',
@@ -73,6 +79,10 @@ window.__ModuleLoader__.load({
       'quick.state.toggleFailed': 'Failed',
       'quick.aria.on': 'Peak pause is on; click to turn off automatic peak-hour pause for this session',
       'quick.aria.off': 'Peak pause is off; click to turn on automatic peak-hour pause for this session',
+      'quick.aria.paused': 'Paused for peak hours; resumes automatically at {when}; click to turn off peak pause and continue now',
+      'quick.aria.pausedNoTime': 'Paused for peak hours; click to turn off peak pause and continue now',
+      'quick.title.paused': 'Paused for peak hours: {count} new turn(s) waiting, auto-resume at {when}; click to turn off peak pause and continue now',
+      'quick.title.pausedNoTime': 'Paused for peak hours: {count} new turn(s) waiting; click to turn off peak pause and continue now',
       'quick.aria.unaffected': 'This session is not on a DeepSeek model and is unaffected by peak scheduling',
       'quick.aria.disabled': 'The peak scheduler plugin is disabled',
       'quick.aria.loading': 'Loading peak scheduler status',
@@ -85,7 +95,7 @@ window.__ModuleLoader__.load({
       'phase.peak.ends': 'Off-peak at {when}',
       'phase.offpeak.next': 'Next peak at {when}',
       'phase.offpeak.none': 'No upcoming peak',
-      'held.count': '{count} new turn(s) parked',
+      'held.count': '{count} new turn(s) paused',
       'held.auto': 'auto-resume at {when}',
       'toggle.label': 'Pause during peak hours',
       'toggle.desc.on': 'On: new messages wait and continue automatically off-peak',
@@ -273,6 +283,8 @@ window.__ModuleLoader__.load({
       quickState: { color: 'var(--dsw-alias-label-secondary, #6b7280)' },
       quickButtonError: { borderColor: 'var(--dsw-alias-state-error-primary, rgba(220, 38, 38, 0.65))' },
       quickStateError: { color: 'var(--dsw-alias-state-error-primary, #dc2626)', fontWeight: 600 },
+      quickButtonPaused: { borderColor: 'var(--dsw-alias-state-warn-primary, rgba(217, 119, 6, 0.65))' },
+      quickStatePaused: { color: 'var(--dsw-alias-state-warn-primary, #d97706)', fontWeight: 600 },
     }
 
     function PeakValleySection(props) {
@@ -388,6 +400,9 @@ window.__ModuleLoader__.load({
             : (busy || pluginDisabled || unaffected)
       const enabled = !!state && state.enabled === true
       const peak = !!state && state.phase === 'peak'
+      const paused = !!state && enabled && peak && state.held === true && !pluginDisabled && !unaffected
+      const whenLabel = state && state.next && state.next.label ? state.next.label : ''
+      const heldCount = state && state.heldCount ? state.heldCount : 1
 
       let statusKey
       if (loading) statusKey = canRetry ? 'quick.state.error' : 'quick.state.loading'
@@ -395,6 +410,7 @@ window.__ModuleLoader__.load({
       else if (toggleError) statusKey = 'quick.state.toggleFailed'
       else if (pluginDisabled) statusKey = 'quick.state.disabled'
       else if (unaffected) statusKey = 'quick.state.unaffected'
+      else if (paused) statusKey = 'quick.state.paused'
       else statusKey = enabled ? 'quick.state.on' : 'quick.state.off'
 
       let ariaKey
@@ -403,10 +419,15 @@ window.__ModuleLoader__.load({
       else if (toggleError) ariaKey = 'quick.aria.toggleFailed'
       else if (pluginDisabled) ariaKey = 'quick.aria.disabled'
       else if (unaffected) ariaKey = 'quick.aria.unaffected'
+      else if (paused) ariaKey = whenLabel ? 'quick.aria.paused' : 'quick.aria.pausedNoTime'
       else ariaKey = enabled ? 'quick.aria.on' : 'quick.aria.off'
 
       const errorDetail = error ? `: ${error}` : ''
-      const ariaLabel = errorActive ? `${translate(ariaKey)}${errorDetail}` : translate(ariaKey)
+      const ariaLabel = errorActive
+        ? `${translate(ariaKey)}${errorDetail}`
+        : paused && whenLabel
+          ? translate(ariaKey, { when: whenLabel })
+          : translate(ariaKey)
 
       let title
       if (canRetry) {
@@ -415,6 +436,10 @@ window.__ModuleLoader__.load({
         title = `${translate('quick.toggleFailed')}${errorDetail}`
       } else if (loading) {
         title = translate('state.loading')
+      } else if (paused) {
+        title = whenLabel
+          ? translate('quick.title.paused', { count: heldCount, when: whenLabel })
+          : translate('quick.title.pausedNoTime', { count: heldCount })
       } else {
         const phase = peak ? translate('phase.peak') : translate('phase.offpeak')
         if (unaffected) title = `${phase} · ${translate('scope.other')}`
@@ -443,12 +468,14 @@ window.__ModuleLoader__.load({
         'data-peakvalley-quick': '',
         'data-peakvalley-status': statusKey,
         'data-peakvalley-phase': state && state.phase ? state.phase : undefined,
+        'data-peakvalley-held': paused ? 'true' : undefined,
         'data-peakvalley-error': errorActive ? (toggleError ? 'toggle' : 'poll') : undefined,
         disabled,
         title,
         style: {
           ...styles.quickButton,
           ...(errorActive ? styles.quickButtonError : null),
+          ...(paused ? styles.quickButtonPaused : null),
           opacity: disabled && !errorActive ? 0.55 : 1,
           cursor: disabled ? 'default' : 'pointer',
         },
@@ -456,7 +483,13 @@ window.__ModuleLoader__.load({
       },
       h('span', { style: { ...styles.dot, width: '7px', height: '7px', background: dotColor }, 'aria-hidden': true }),
       h('span', { style: styles.quickLabel }, translate('quick.label')),
-      h('span', { style: errorActive ? { ...styles.quickState, ...styles.quickStateError } : styles.quickState }, translate(statusKey)))
+      h('span', {
+        style: errorActive
+          ? { ...styles.quickState, ...styles.quickStateError }
+          : paused
+            ? { ...styles.quickState, ...styles.quickStatePaused }
+            : styles.quickState,
+      }, translate(statusKey)))
     }
 
     return {

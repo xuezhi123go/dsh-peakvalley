@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.5 — 2026-12-18
+
+- Make the peak-parked state visible on the composer quick switch
+  (`conversation.input.left`, id `peakvalley-quick`): while a new turn of the
+  current session is parked during peak, the switch shows "峰谷 已暂停" /
+  "Peak Paused" with an amber border and state text instead of "开" / "On".
+  The tooltip and accessible label show the number of waiting turns and the
+  auto-resume time (`next.label`); clicking the paused switch still turns the
+  session switch off and releases the parked turn immediately. This also covers
+  a brand-new session's first prompt, whose in-conversation pause notice has to
+  wait for the resumed step under DSH's session-log rules, so the composer no
+  longer looks silently stuck.
+- Update the session panel held copy ("已暂停" / "paused") to match the quick
+  switch, and add client tests for the paused quick state, tooltip/aria text,
+  no-boundary fallback and release-by-click behavior (59 tests total).
+- Update the Chinese and English READMEs; bump package and `package-lock.json`
+  to 0.1.5.
+
 ## 0.1.4 — 2026-12-18
 
 - Polish quick-switch error feedback in `conversation.input.left`:

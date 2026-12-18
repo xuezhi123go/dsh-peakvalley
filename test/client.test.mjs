@@ -611,3 +611,74 @@ test('initial poll failure without state shows retry feedback on the quick switc
   assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)
   harness.dispose()
 })
+test('quick switch visibly shows paused state while a turn is held; clicking releases it immediately', async () => {
+  let remote = { ...baseState, held: true, heldCount: 2, next: { label: '12:00' } }
+  const harness = createClientHarness((url, options) => {
+    if (options && options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      if (body.enabled === false) {
+        remote = { ...baseState, enabled: false, held: false, heldCount: 0, next: { label: '09:00' } }
+      }
+    }
+    return remote
+  })
+  const props = { sessionId: 'sess-held', t: translate }
+  harness.mount('conversation.session.panel.section', props)
+  harness.mount('conversation.input.left', props)
+  await flush()
+  let trees = harness.renderAll()
+  let quick = find(trees['conversation.input.left'], isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.paused')
+  assert.equal(quick.props['data-peakvalley-held'], 'true')
+  assert.equal(quick.props.disabled, false, 'a paused quick switch stays clickable to release immediately')
+  assert.equal(quick.props.title, 'quick.title.paused:{"count":2,"when":"12:00"}')
+  assert.equal(quick.props['aria-label'], 'quick.aria.paused:{"when":"12:00"}')
+  assert.match(quick.props.style.borderColor, /state-warn-primary/)
+  assert.match(collectText(trees['conversation.input.left']), /quick\.state\.paused/)
+  assert.match(collectText(trees['conversation.session.panel.section']), /held\.count:\{"count":2\}/)
+  assert.match(collectText(trees['conversation.session.panel.section']), /held\.auto:\{"when":"12:00"\}/)
+
+  const before = harness.calls.length
+  await quick.props.onClick()
+  await flush()
+  const post = harness.calls.slice(before).find(call => call.options && call.options.method === 'POST')
+  assert.ok(post, 'clicking the paused quick switch turns the session switch off')
+  assert.deepEqual(JSON.parse(post.options.body), { session: 'sess-held', enabled: false })
+
+  trees = harness.renderAll()
+  quick = find(trees['conversation.input.left'], isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], false)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.off')
+  assert.equal(quick.props['data-peakvalley-held'], undefined)
+  assert.equal(quick.props.title, 'phase.peak · toggle.desc.off')
+  assert.equal(quick.props['aria-label'], 'quick.aria.off')
+  assert.equal(quick.props.style.borderColor, undefined)
+  assert.doesNotMatch(collectText(trees['conversation.input.left']), /quick\.state\.paused/)
+  harness.dispose()
+})
+
+test('paused quick switch uses the no-time copy when the state has no next boundary label', async () => {
+  let remote = { ...baseState, held: true, heldCount: 1, next: null }
+  const harness = createClientHarness((url, options) => {
+    if (options && options.method === 'POST') {
+      remote = { ...baseState, enabled: false, held: false, next: null }
+    }
+    return remote
+  })
+  const props = { sessionId: 'sess-held-notime', t: translate }
+  harness.mount('conversation.input.left', props)
+  await flush()
+  let tree = harness.render('conversation.input.left')
+  let quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.paused')
+  assert.equal(quick.props.title, 'quick.title.pausedNoTime:{"count":1}')
+  assert.equal(quick.props['aria-label'], 'quick.aria.pausedNoTime')
+
+  await quick.props.onClick()
+  await flush()
+  tree = harness.render('conversation.input.left')
+  quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.off')
+  harness.dispose()
+})

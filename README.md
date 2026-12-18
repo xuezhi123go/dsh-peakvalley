@@ -4,7 +4,7 @@ English | [简体中文](./README.zh-CN.md)
 
 During DeepSeek's official **peak hours**, this plugin parks **new turns** of DeepSeek-model sessions in DeepSeek Harness (DSH) before any model request is made, so they cost nothing while peak rates apply. A turn that is already running finishes normally — tool calls are never interrupted. When **off-peak** hours begin, parked messages continue automatically, with no user confirmation.
 
-Every session has its own switch (on by default, persisted across restarts). As soon as you open a session, a compact **Peak pause On/Off/Waiting** quick switch is always visible in the composer tool row; toggle it there, from the Session panel card (the two stay in sync), or with the `/peakvalley` slash command.
+Every session has its own switch (on by default, persisted across restarts). As soon as you open a session, a compact quick switch with a single short status word (Chinese: two characters, e.g. “暂停 / 等待 / 继续 / 直通”; English: “Pause / Wait / Continue / Bypass”) is always visible in the composer tool row; toggle it there, from the Session panel card (the two stay in sync), or with the `/peakvalley` slash command.
 
 > Community plugin, not affiliated with DeepSeek. The schedule follows [DeepSeek's official API pricing page](https://api-docs.deepseek.com/quick_start/pricing); if the official window changes, override it in the config.
 
@@ -15,7 +15,7 @@ Every session has its own switch (on by default, persisted across restarts). As 
 - **Automatic resume**: boundary timer (re-armed in ≤ 10 minute segments) + 30 s safety tick + a fresh check on every pre-step. Wake-from-sleep, clock jumps and process restarts are re-evaluated against the current time and released automatically (restart compensation is described under “Behaviour notes → Automatic resume”).
 - **DeepSeek sessions only**: matched as a case-insensitive substring against both the provider id and the model id (default `deepseek`), covering official routes and third-party gateways serving DeepSeek models. Other models are unaffected.
 - **Per-session switch**: on by default; persisted per session in `$DSH_HOME/storages/peakvalley/state.json`.
-- **Composer quick switch**: visible and clickable as soon as a session opens via the `conversation.input.left` slot, without opening the Session panel; it shares the state and polling with the panel card and shows disabled/Unaffected for non-DeepSeek sessions. While a new turn is held during peak it visibly changes to "Peak pause Waiting" (amber highlight; tooltip/accessible label show the waiting count and when it will auto-resume); clicking turns the switch off and releases the turn immediately. Toggle failures roll back and show "Failed" so you can click again to retry; state load/poll failures show "Retry".
+- **Composer quick switch**: visible and clickable as soon as a session opens via the `conversation.input.left` slot, without opening the Session panel; it shares the state and polling with the panel card and shows only one short status word: amber “Pause” during peak when enabled, “Wait” with an amber highlight while a new turn is held (tooltip/accessible label show the waiting count and when it will auto-resume), green “Continue” off-peak when enabled, gray “Bypass” when this session's switch is off, “Exempt” and disabled for non-DeepSeek sessions, “Disabled” when the plugin is off globally, and “Loading” while loading. Toggle failures roll back and show red “Failed” so you can click again to retry; state load/poll failures show red “Retry”.
 - **Short notices**: a brief line is inserted into the conversation when a turn is parked and when it resumes (shown as “context injection · peakvalley …”).
 - **Configurable**: timezone, weekdays, peak windows, holidays (built-in 2026/2027 Chinese statutory holiday table plus extra dates), the DeepSeek matcher and the notice texts.
 
@@ -36,10 +36,10 @@ Requires DeepSeek Harness Desktop 0.3.0-rc.3 or newer (`<0.4.0`) and Node.js 20+
 
 ### DeepSeek Harness Desktop (recommended)
 
-Open DeepSeek Harness Desktop → **Plugins → Add plugin**, paste the release URL below, or choose the downloaded `dsh-peakvalley-0.1.6.tgz`, then follow the prompt and restart DSH if asked. Desktop manages its reserved `desktop` profile itself; installing through the plugin manager ensures the bundle lands in the active profile and the app triggers the reload.
+Open DeepSeek Harness Desktop → **Plugins → Add plugin**, paste the release URL below, or choose the downloaded `dsh-peakvalley-0.1.7.tgz`, then follow the prompt and restart DSH if asked. Desktop manages its reserved `desktop` profile itself; installing through the plugin manager ensures the bundle lands in the active profile and the app triggers the reload.
 
 ```text
-https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.6/dsh-peakvalley-0.1.6.tgz
+https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz
 ```
 
 ### Command line (`dsh web` / CLI / other profiles)
@@ -48,10 +48,10 @@ For `dsh web`, the CLI or a custom profile, use DSH's own plugin command (make s
 
 ```bash
 # Prebuilt package attached to the GitHub release
-dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.6/dsh-peakvalley-0.1.6.tgz
+dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz
 
-# Or download dsh-peakvalley-0.1.6.tgz from the release page and install locally
-dsh plugin --profile desktop add ./dsh-peakvalley-0.1.6.tgz
+# Or download dsh-peakvalley-0.1.7.tgz from the release page and install locally
+dsh plugin --profile desktop add ./dsh-peakvalley-0.1.7.tgz
 ```
 
 `dsh plugin add` records the plugin in the profile's `dependencies` and — because the package declares `dsh.bundle.patch` — appends it to `dsh.profile.bundles`. The bundled `cordis.patch.yml` inserts the plugin row, so no manual editing of `cordis.patch.yml` is needed. Restart the corresponding DSH instance afterwards.
@@ -64,7 +64,7 @@ Edit `~/.dsh/profiles/desktop/package.json`:
 ```json
 {
   "dependencies": {
-    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.6/dsh-peakvalley-0.1.6.tgz"
+    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz"
   },
   "dsh": {
     "profile": {
@@ -85,13 +85,15 @@ Then run `pnpm install` in the profile directory (or run `dsh plugin --profile d
 
 ### Composer quick switch
 
-In any session, the composer tool row (left of the input, after the plus / permission / Plan controls) keeps a compact **Peak pause On** / **Peak pause Off** / **Peak pause Waiting** switch (DSH slot `conversation.input.left`, `role=switch`) — no need to open the Session panel first:
+In any session, the composer tool row (left of the input, after the plus / permission / Plan controls) keeps a compact quick switch (DSH slot `conversation.input.left`, `role=switch`) that shows a single short status word — no separate label or On/Off suffix, and no need to open the Session panel first:
 
-- the dot is amber during peak, green off-peak, and red on errors; hover shows the current phase, switch semantics or error detail;
-- while a turn of this session is parked during peak, the switch changes to "Peak pause Waiting" (amber border and text) so the session does not look silently stuck; its tooltip and accessible label show how many turns are waiting and when they will auto-resume; clicking turns this session's switch off and releases the parked turn immediately (the shared state updates the panel too);
+- peak, enabled: amber dot and text “Pause”; hover shows the current phase and what clicking does;
+- peak with a parked turn in this session: switches to “Wait” (amber border and text) so the session does not look silently stuck; its tooltip and accessible label show how many turns are waiting and when they will auto-resume; clicking turns this session's switch off and releases the parked turn immediately (the shared state updates the panel too);
+- off-peak, enabled: green dot and text “Continue”, messages continue normally;
+- session switch off: gray dot and text “Bypass”; click to turn automatic pause back on;
 - clicking toggles this session immediately; it shares one session store and the `/peakvalley/state` and `/peakvalley/toggle` endpoints with the Session panel card, so both views update together (one 4 s poll per session);
-- non-DeepSeek sessions show "Peak pause Unaffected" and are disabled; when the plugin is disabled globally it shows "Peak pause Disabled"; when loading the state fails (on first load or on a later poll with a cached state) it shows "Peak pause Retry" and clicking retries the state request, restoring "Peak pause On/Off" on success; the detailed reason is in the tooltip and accessible label (`title` / `aria-label`);
-- if `/peakvalley/toggle` fails (non-2xx HTTP or network error), the optimistic switch rolls back and the quick switch shows "Peak pause Failed", with the reason in `title` / `aria-label`; the button stays clickable, clicking again retries, and the next success (retry click or the 4 s poll) clears both the error text and error styling.
+- non-DeepSeek sessions show “Exempt” and are disabled; when the plugin is disabled globally it shows “Disabled”; when loading the state fails (on first load or on a later poll with a cached state) it shows red “Retry” and clicking retries the state request, restoring the state word on success; the detailed reason is in the tooltip and accessible label (`title` / `aria-label`);
+- if `/peakvalley/toggle` fails (non-2xx HTTP or network error), the optimistic switch rolls back and the quick switch shows red “Failed”, with the reason in `title` / `aria-label`; the button stays clickable, clicking again retries, and the next success (retry click or the 4 s poll) clears both the error text and error styling.
 
 ### Session panel card
 
@@ -119,7 +121,7 @@ Open any session → **Session panel** (会话面板) → **峰谷调度**:
 - **Turns already running**: a root session that is running when peak starts is added to the grace list; its later steps (`step > 1`) and the first turns of sub-agents it spawns are allowed until the root hits `turn/end` or goes idle. New turns after that are parked as usual. Messages sent with the **steer** button enter the running turn's next step (`step > 1`) and are processed with the current turn during peak (pausing steer would freeze a running turn at the step boundary); ordinary send/queue messages still start a new turn and are parked during peak.
 - **Background jobs / schedules / sub-agents**: the plugin does **not** pause or kill local background processes or timers themselves — they keep running and cost no model tokens (unless a job calls an external model API on its own). Only the new DeepSeek turns they trigger during peak are parked and resumed off-peak. A sub-agent parked during peak resumes together with its root session at the off-peak boundary or when the root switch is turned off.
 - **Automatic resume**: at the off-peak boundary all parked turns continue in order, with no confirmation; wake-from-sleep (same process) re-evaluates the current time and releases automatically. A **process restart** (killed or exited): DSH's default profile does not wake a restored pending inbox by itself after restart (`wakeDriver()` only runs on `send()`), so the plugin records parked session ids in the state file's `parked` list. On startup it resumes those sessions through `sessionController.resolveAgent` (falling back to `agents.resume` in a bare profile) and applies the current time: off-peak wakes immediately by steering a short resume notice into the same first step as the restored message (one model request), while peak registers the session and waits for the off-peak boundary. Sessions restored by the UI or other means are caught by the `agent/created` listener. Only DeepSeek sessions are handled; a session whose switch is off is not woken unless it carries the plugin's `parked` marker.
-- **Notices**: parking and resuming insert a `user/message` (`source.kind = "peakvalley"`, `form = "notice"`), displayed as “context injection · peakvalley”. DSH's session log requires the first surface node to be a `system/message`, so when the *very first* prompt of a brand-new session is parked the two notices (paused → resumed) are written with the resumed step instead — the order is still: paused notice, resumed notice, your message, reply. Sessions that have already started a turn get the pause notice immediately. For a brand-new session whose first prompt is paused, the composer quick switch still shows "Peak pause Waiting" within the 4 s poll so the "in progress" status is not mistaken for a disconnect; click it to release immediately.
+- **Notices**: parking and resuming insert a `user/message` (`source.kind = "peakvalley"`, `form = "notice"`), displayed as “context injection · peakvalley”. DSH's session log requires the first surface node to be a `system/message`, so when the *very first* prompt of a brand-new session is parked the two notices (paused → resumed) are written with the resumed step instead — the order is still: paused notice, resumed notice, your message, reply. Sessions that have already started a turn get the pause notice immediately. For a brand-new session whose first prompt is paused, the composer quick switch still shows “Wait” within the 4 s poll so the "in progress" status is not mistaken for a disconnect; click it to release immediately.
 - **State file**: `$DSH_HOME/storages/peakvalley/state.json` (default `~/.dsh/storages/peakvalley/state.json`). Only non-default switches are stored (`{"version":1,"sessions":{"<session-id>":false}}`), written atomically; a corrupt file is ignored and repaired.
 
 ## Configuration
@@ -189,14 +191,14 @@ Registered as a prefix route `/peakvalley` on the host `webServer` (same origin 
 
 ```bash
 npm install
-npm test        # node --test: 59 cases (schedule maths, persistence, controller state machine, restart recovery, system-head latch, client dual-slot quick switch/shared state, error feedback/retry and relative URLs)
+npm test        # node --test: 61 cases (schedule maths, persistence, controller state machine, restart recovery, system-head latch, client dual-slot quick switch/shared state, compact state words, error feedback/retry and relative URLs)
 ```
 
 Layout:
 
 ```
 index.js           host entry: Config schema, controller wiring, /peakvalley routes and command
-client.js          browser side: composer quick switch + session panel “峰谷调度” card (shared state)
+client.js          browser side: composer short-word quick switch + session panel “峰谷调度” card (shared state)
 lib/config.js      defaults, coercion, DeepSeek matcher
 lib/schedule.js    pure time logic: phase, next boundary, holidays
 lib/holidays.js    built-in 2026/2027 statutory holiday table

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.7 — 2026-12-18
+
+- Simplify the composer quick switch to a single two-character status word
+  instead of the "峰时暂停" label plus an On/Off/Waiting suffix:
+  - peak, enabled: "暂停" / "Pause" (amber dot and text);
+  - peak with a parked turn: "等待" / "Wait" (amber border and text);
+  - off-peak, enabled: "继续" / "Continue" (green dot and text);
+  - session switch off: "直通" / "Bypass" (gray dot);
+  - globally disabled: "停用" / "Disabled"; non-DeepSeek: "豁免" / "Exempt";
+  - loading: "读取" / "Loading"; poll failure: "重试" / "Retry" (red);
+  - toggle failure: "失败" / "Failed" (red).
+- Update the quick-switch accessible labels for peak vs off-peak, keep a fixed
+  two-character status slot to avoid layout jumps, and make error styling take
+  precedence over the paused border when a release request fails.
+- Add tests for the two-character Chinese copy, short English labels and
+  phase-specific "暂停 / 继续 / 直通" rendering and colours (61 tests total);
+  update the Chinese and English READMEs; bump package and `package-lock.json`
+  to 0.1.7.
+
 ## 0.1.6 — 2026-12-18
 
 - Clarify the composer quick-switch wording: the label is now "峰时暂停" /

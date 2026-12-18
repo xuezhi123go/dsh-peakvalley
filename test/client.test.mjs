@@ -27,6 +27,7 @@ function createClientHarness(respond) {
   const registrations = []
   const injected = []
   const effectCleanups = []
+  const locales = {}
   let nextIntervalId = 1
 
   const sandbox = {
@@ -110,7 +111,13 @@ function createClientHarness(respond) {
       const dispose = fn()
       if (typeof dispose === 'function') effectCleanups.push(dispose)
     },
-    locale: { register: () => () => {}, bind: () => key => key },
+    locale: {
+      register: (ns, dictionaries) => {
+        locales[ns] = dictionaries
+        return () => {}
+      },
+      bind: () => key => key,
+    },
     slots: {
       inject(name, cb) {
         injected.push(name)
@@ -208,6 +215,7 @@ function createClientHarness(respond) {
     clearedIntervals,
     registrations,
     injected,
+    locales,
     mount,
     render,
     renderAll,
@@ -247,6 +255,21 @@ function isPanelSwitch(node) {
 }
 
 const translate = (key, vars) => vars ? `${key}:${JSON.stringify(vars)}` : key
+
+function translateFrom(dict) {
+  return (key, vars) => {
+    let text = dict[key] ?? key
+    if (vars) {
+      for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, String(value))
+    }
+    return text
+  }
+}
+
+function quickParts(node) {
+  const spans = findAll(node, child => child.type === 'span' && child.props['aria-hidden'] !== true)
+  return spans.map(span => ({ text: collectText(span), style: span.props.style }))
+}
 
 const httpError = (status, body = {}) => ({ __httpError: true, status, body })
 
@@ -293,8 +316,9 @@ test('quick switch renders in conversation.input.left and uses document-relative
   assert.ok(quick, 'quick switch should render')
   assert.equal(quick.props['aria-checked'], true)
   assert.equal(quick.props.title, 'phase.peak · toggle.desc.on')
-  assert.match(collectText(rendered), /quick\.label/)
-  assert.match(collectText(rendered), /quick\.state\.on/)
+  assert.deepEqual(quickParts(quick).map(part => part.text), ['quick.state.peak'])
+  assert.match(collectText(rendered), /quick\.state\.peak/)
+  assert.doesNotMatch(collectText(rendered), /quick\.label/)
 
   assert.equal(harness.calls[0].url, 'peakvalley/state?session=sess%2F1')
   assert.equal(harness.calls[0].url.startsWith('/'), false)
@@ -314,6 +338,103 @@ test('quick switch renders in conversation.input.left and uses document-relative
   const after = harness.render('conversation.input.left')
   assert.equal(find(after, isQuickSwitch).props['aria-checked'], false)
   assert.equal(find(after, isQuickSwitch).props['data-peakvalley-status'], 'quick.state.off')
+  harness.dispose()
+})
+
+test('quick switch state copy is a two-character Chinese word per state with concise English labels', () => {
+  const harness = createClientHarness(() => baseState)
+  const { zh, en } = harness.locales.peakvalley
+  const expectedZh = {
+    'quick.state.peak': '暂停',
+    'quick.state.offpeak': '继续',
+    'quick.state.off': '直通',
+    'quick.state.paused': '等待',
+    'quick.state.unaffected': '豁免',
+    'quick.state.disabled': '停用',
+    'quick.state.loading': '读取',
+    'quick.state.error': '重试',
+    'quick.state.retry': '重试',
+    'quick.state.toggleFailed': '失败',
+  }
+  const expectedEn = {
+    'quick.state.peak': 'Pause',
+    'quick.state.offpeak': 'Continue',
+    'quick.state.off': 'Bypass',
+    'quick.state.paused': 'Wait',
+    'quick.state.unaffected': 'Exempt',
+    'quick.state.disabled': 'Disabled',
+    'quick.state.loading': 'Loading',
+    'quick.state.error': 'Retry',
+    'quick.state.retry': 'Retry',
+    'quick.state.toggleFailed': 'Failed',
+  }
+  for (const key of Object.keys(zh).filter(key => key.startsWith('quick.state.'))) {
+    assert.equal(Array.from(zh[key]).length, 2, `${key} should be exactly two characters`)
+    assert.doesNotMatch(zh[key], /[开关]/, `${key} should not repeat the old 开/关 wording`)
+  }
+  assert.deepEqual(
+    Object.fromEntries(Object.keys(expectedZh).map(key => [key, zh[key]])),
+    expectedZh,
+  )
+  assert.deepEqual(
+    Object.fromEntries(Object.keys(expectedEn).map(key => [key, en[key]])),
+    expectedEn,
+  )
+  assert.equal(Object.hasOwn(zh, 'quick.label'), false, 'the old separate label is gone')
+  assert.equal(Object.hasOwn(en, 'quick.label'), false, 'the old separate label is gone')
+  harness.dispose()
+})
+
+test('quick switch uses 暂停 / 继续 / 直通 with matching colours and no extra suffix', async () => {
+  let remote = { ...baseState }
+  const harness = createClientHarness((url, options) => {
+    if (options && options.method === 'POST') {
+      remote = { ...remote, enabled: JSON.parse(options.body).enabled }
+    }
+    return remote
+  })
+  const dict = harness.locales.peakvalley.zh
+  const props = { sessionId: 'sess-copy', t: translateFrom(dict) }
+  harness.mount('conversation.input.left', props)
+  await flush()
+
+  let tree = harness.render('conversation.input.left')
+  let quick = find(tree, isQuickSwitch)
+  let parts = quickParts(quick)
+  assert.deepEqual(parts.map(part => part.text), ['暂停'])
+  assert.equal(parts.length, 1, 'the visible button has just one short status word')
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.peak')
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(quick.props['aria-label'], dict['quick.aria.peak'])
+  assert.equal(quick.props.title, '峰时 · 已开启：峰时的新消息会在谷时自动继续')
+  assert.match(parts[0].style.color, /state-warn-primary/)
+  assert.match(quick.children[0].props.style.background, /state-warn-primary/)
+
+  remote = { ...remote, phase: 'offpeak', next: { label: '09:00' } }
+  await harness.tickPoll()
+  tree = harness.render('conversation.input.left')
+  quick = find(tree, isQuickSwitch)
+  parts = quickParts(quick)
+  assert.deepEqual(parts.map(part => part.text), ['继续'])
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.offpeak')
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(quick.props['aria-label'], dict['quick.aria.offpeak'])
+  assert.equal(quick.props.title, '谷时 · 已开启：峰时的新消息会在谷时自动继续')
+  assert.match(parts[0].style.color, /state-success-primary/)
+  assert.match(quick.children[0].props.style.background, /state-success-primary/)
+
+  await quick.props.onClick()
+  await flush()
+  tree = harness.render('conversation.input.left')
+  quick = find(tree, isQuickSwitch)
+  parts = quickParts(quick)
+  assert.deepEqual(parts.map(part => part.text), ['直通'])
+  assert.equal(quick.props['aria-checked'], false)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.off')
+  assert.equal(quick.props['aria-label'], dict['quick.aria.off'])
+  assert.equal(quick.props.title, '谷时 · 已关闭：本会话不受峰谷影响')
+  assert.match(parts[0].style.color, /label-secondary/)
+  assert.match(quick.children[0].props.style.background, /label-tertiary/)
   harness.dispose()
 })
 
@@ -511,10 +632,10 @@ test('network toggle failure is visible and the next successful poll clears the 
   tree = harness.render('conversation.input.left')
   quick = find(tree, isQuickSwitch)
   assert.equal(quick.props['aria-checked'], true)
-  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.on')
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.peak')
   assert.equal(quick.props['data-peakvalley-error'], undefined)
   assert.equal(quick.props.title, 'phase.peak · toggle.desc.on')
-  assert.equal(quick.props['aria-label'], 'quick.aria.on')
+  assert.equal(quick.props['aria-label'], 'quick.aria.peak')
   assert.equal(quick.props.style.borderColor, undefined)
   assert.doesNotMatch(collectText(tree), /quick\.state\.toggleFailed/)
   harness.dispose()
@@ -601,11 +722,11 @@ test('initial poll failure without state shows retry feedback on the quick switc
   tree = harness.render('conversation.input.left')
   quick = find(tree, isQuickSwitch)
   assert.equal(quick.props['aria-checked'], true)
-  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.on')
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.peak')
   assert.equal(quick.props['data-peakvalley-error'], undefined)
   assert.equal(quick.props.disabled, false)
   assert.equal(quick.props.title, 'phase.peak · toggle.desc.on')
-  assert.equal(quick.props['aria-label'], 'quick.aria.on')
+  assert.equal(quick.props['aria-label'], 'quick.aria.peak')
   assert.equal(quick.props.style.borderColor, undefined)
   assert.equal(harness.calls.filter(call => call.url.startsWith('peakvalley/state')).length, 3)
   assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)

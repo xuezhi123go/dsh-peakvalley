@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.4 — 2026-12-18
+
+- Polish quick-switch error feedback in `conversation.input.left`:
+  - `/peakvalley/toggle` failures (non-2xx HTTP or network errors) still roll
+    back the optimistic switch and now visibly show "失败" / "Failed" on the
+    quick switch itself; the detailed reason is placed in `title` and
+    `aria-label`, the button remains clickable to retry, and the next success
+    (retry click or the 4 s poll) clears both the error text and error styling.
+  - `GET /peakvalley/state` failures now show compact retry feedback on the
+    quick switch both on initial load ("重试" / "Retry") and during polling with
+    a cached state (keeps the last known switch value while showing a red
+    dot/text "重试" / "Retry"); clicking retries the state request. The panel
+    card keeps its detailed failure view and now distinguishes toggle failures
+    from state-load failures.
+  - Shared per-session state, the single 4 s poll, document-relative endpoints,
+    DeepSeek-only gating, default-on persistence and steer semantics are
+    unchanged.
+- Add client tests for toggle failure rollback + visible error + retry/success
+  clearing, and for poll failures with and without cached state (57 tests
+  total).
+- Update the Chinese and English READMEs; bump package and `package-lock.json`
+  to 0.1.4.
+
 ## 0.1.3 — 2026-12-17
 
 - Add an always-visible per-session quick switch in the composer tool row

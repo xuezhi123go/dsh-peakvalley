@@ -31,12 +31,17 @@ window.__ModuleLoader__.load({
       'quick.state.disabled': '已停用',
       'quick.state.loading': '读取中',
       'quick.state.error': '重试',
+      'quick.state.retry': '重试',
+      'quick.state.toggleFailed': '失败',
       'quick.aria.on': '峰谷调度已开启，点击关闭本会话的峰时自动暂停',
       'quick.aria.off': '峰谷调度已关闭，点击开启本会话的峰时自动暂停',
       'quick.aria.unaffected': '当前会话不是 DeepSeek 模型，峰谷调度不受影响',
       'quick.aria.disabled': '峰谷调度插件已停用',
       'quick.aria.loading': '正在读取峰谷调度状态',
       'quick.aria.error': '峰谷调度状态读取失败，点击重试',
+      'quick.aria.retry': '峰谷调度状态刷新失败，点击重试',
+      'quick.aria.toggleFailed': '峰谷调度保存失败，点击重试',
+      'quick.toggleFailed': '保存失败',
       'phase.peak': '峰时',
       'phase.offpeak': '谷时',
       'phase.peak.ends': '{when} 后进入谷时',
@@ -64,12 +69,17 @@ window.__ModuleLoader__.load({
       'quick.state.disabled': 'Disabled',
       'quick.state.loading': 'Loading…',
       'quick.state.error': 'Retry',
+      'quick.state.retry': 'Retry',
+      'quick.state.toggleFailed': 'Failed',
       'quick.aria.on': 'Peak pause is on; click to turn off automatic peak-hour pause for this session',
       'quick.aria.off': 'Peak pause is off; click to turn on automatic peak-hour pause for this session',
       'quick.aria.unaffected': 'This session is not on a DeepSeek model and is unaffected by peak scheduling',
       'quick.aria.disabled': 'The peak scheduler plugin is disabled',
       'quick.aria.loading': 'Loading peak scheduler status',
       'quick.aria.error': 'Could not load peak scheduler status; click to retry',
+      'quick.aria.retry': 'Could not refresh peak scheduler status; click to retry',
+      'quick.aria.toggleFailed': 'Could not save peak scheduler switch; click to retry',
+      'quick.toggleFailed': 'Save failed',
       'phase.peak': 'Peak hours',
       'phase.offpeak': 'Off-peak',
       'phase.peak.ends': 'Off-peak at {when}',
@@ -110,6 +120,7 @@ window.__ModuleLoader__.load({
           sessionId,
           state: null,
           error: null,
+          errorKind: null,
           busy: false,
           inFlight: null,
           timer: null,
@@ -143,9 +154,13 @@ window.__ModuleLoader__.load({
           if (seq === entry.mutationSeq && !entry.busy && data && typeof data === 'object') {
             entry.state = data
             entry.error = null
+            entry.errorKind = null
           }
         } catch (err) {
-          if (seq === entry.mutationSeq && !entry.busy) entry.error = errorText(err)
+          if (seq === entry.mutationSeq && !entry.busy) {
+            entry.error = errorText(err)
+            entry.errorKind = 'poll'
+          }
         } finally {
           if (entry.inFlight === request) entry.inFlight = null
           emit(entry)
@@ -163,6 +178,7 @@ window.__ModuleLoader__.load({
       entry.mutationSeq += 1
       const seq = entry.mutationSeq
       entry.error = null
+      entry.errorKind = null
       entry.state = { ...previous, enabled: desired }
       emit(entry)
       try {
@@ -177,11 +193,13 @@ window.__ModuleLoader__.load({
         if (seq === entry.mutationSeq) {
           entry.state = data && typeof data === 'object' ? data : { ...previous, enabled: desired }
           entry.error = null
+          entry.errorKind = null
         }
       } catch (err) {
         if (seq === entry.mutationSeq) {
           entry.state = previous
           entry.error = errorText(err)
+          entry.errorKind = 'toggle'
         }
       } finally {
         if (seq === entry.mutationSeq) entry.busy = false
@@ -253,6 +271,8 @@ window.__ModuleLoader__.load({
       },
       quickLabel: { fontWeight: 500 },
       quickState: { color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+      quickButtonError: { borderColor: 'var(--dsw-alias-state-error-primary, rgba(220, 38, 38, 0.65))' },
+      quickStateError: { color: 'var(--dsw-alias-state-error-primary, #dc2626)', fontWeight: 600 },
     }
 
     function PeakValleySection(props) {
@@ -260,7 +280,8 @@ window.__ModuleLoader__.load({
       const translate = typeof t === 'function' ? t : key => key
       const entry = usePeakValleyState(sessionId)
       if (!sessionId) return null
-      const { state, error, busy } = entry
+      const { state, error, errorKind, busy } = entry
+      const toggleError = !!error && errorKind === 'toggle'
 
       if (!state) {
         return h('div', { style: styles.root, 'data-peakvalley-section': '' },
@@ -332,8 +353,12 @@ window.__ModuleLoader__.load({
         ),
         error
           ? h('div', { style: { ...styles.row, ...styles.secondary } },
-            h('span', null, translate('state.error')),
-            h('button', { type: 'button', style: styles.retry, onClick: () => loadEntry(entry) }, translate('state.retry')),
+            h('span', { title: error }, translate(toggleError ? 'quick.toggleFailed' : 'state.error')),
+            h('button', {
+              type: 'button',
+              style: styles.retry,
+              onClick: () => toggleError ? toggleEntry(entry) : loadEntry(entry),
+            }, translate('state.retry')),
           )
           : null,
       )
@@ -344,31 +369,52 @@ window.__ModuleLoader__.load({
       const translate = typeof t === 'function' ? t : key => key
       const entry = usePeakValleyState(sessionId)
       if (!sessionId) return null
-      const { state, error, busy } = entry
+      const { state, error, errorKind, busy } = entry
 
       const loading = !state
       const pluginDisabled = !!state && state.pluginEnabled === false
       const unaffected = !!state && state.deepseek === false
-      const canRetry = loading && !!error
-      const disabled = loading ? !canRetry : (busy || pluginDisabled || unaffected)
+      // GET /state failures use "poll"; POST /toggle failures use "toggle".
+      const pollError = !!error && errorKind !== 'toggle'
+      const toggleError = !!state && !!error && errorKind === 'toggle'
+      const errorActive = pollError || toggleError
+      const canRetry = pollError
+      const disabled = canRetry
+        ? false
+        : loading
+          ? true
+          : toggleError
+            ? busy
+            : (busy || pluginDisabled || unaffected)
       const enabled = !!state && state.enabled === true
       const peak = !!state && state.phase === 'peak'
 
       let statusKey
       if (loading) statusKey = canRetry ? 'quick.state.error' : 'quick.state.loading'
+      else if (canRetry) statusKey = 'quick.state.retry'
+      else if (toggleError) statusKey = 'quick.state.toggleFailed'
       else if (pluginDisabled) statusKey = 'quick.state.disabled'
       else if (unaffected) statusKey = 'quick.state.unaffected'
       else statusKey = enabled ? 'quick.state.on' : 'quick.state.off'
 
       let ariaKey
       if (loading) ariaKey = canRetry ? 'quick.aria.error' : 'quick.aria.loading'
+      else if (canRetry) ariaKey = 'quick.aria.retry'
+      else if (toggleError) ariaKey = 'quick.aria.toggleFailed'
       else if (pluginDisabled) ariaKey = 'quick.aria.disabled'
       else if (unaffected) ariaKey = 'quick.aria.unaffected'
       else ariaKey = enabled ? 'quick.aria.on' : 'quick.aria.off'
 
+      const errorDetail = error ? `: ${error}` : ''
+      const ariaLabel = errorActive ? `${translate(ariaKey)}${errorDetail}` : translate(ariaKey)
+
       let title
-      if (loading) {
-        title = canRetry ? `${translate('state.error')}: ${error}` : translate('state.loading')
+      if (canRetry) {
+        title = `${translate('state.error')}${errorDetail}`
+      } else if (toggleError) {
+        title = `${translate('quick.toggleFailed')}${errorDetail}`
+      } else if (loading) {
+        title = translate('state.loading')
       } else {
         const phase = peak ? translate('phase.peak') : translate('phase.offpeak')
         if (unaffected) title = `${phase} · ${translate('scope.other')}`
@@ -376,11 +422,11 @@ window.__ModuleLoader__.load({
         else title = `${phase} · ${translate(enabled ? 'toggle.desc.on' : 'toggle.desc.off')}`
       }
 
-      const dotColor = !state || unaffected || pluginDisabled
-        ? 'var(--dsw-alias-label-tertiary, #8a8f98)'
-        : peak
-          ? 'var(--dsw-alias-state-warn-primary, #d97706)'
-          : 'var(--dsw-alias-state-success-primary, #16a34a)'
+      let dotColor
+      if (errorActive) dotColor = 'var(--dsw-alias-state-error-primary, #dc2626)'
+      else if (!state || unaffected || pluginDisabled) dotColor = 'var(--dsw-alias-label-tertiary, #8a8f98)'
+      else if (peak) dotColor = 'var(--dsw-alias-state-warn-primary, #d97706)'
+      else dotColor = 'var(--dsw-alias-state-success-primary, #16a34a)'
 
       const onClick = () => {
         if (canRetry) return loadEntry(entry)
@@ -392,19 +438,25 @@ window.__ModuleLoader__.load({
         type: 'button',
         role: 'switch',
         'aria-checked': state ? enabled : false,
-        'aria-label': translate(ariaKey),
+        'aria-label': ariaLabel,
         'aria-busy': busy ? 'true' : undefined,
         'data-peakvalley-quick': '',
         'data-peakvalley-status': statusKey,
         'data-peakvalley-phase': state && state.phase ? state.phase : undefined,
+        'data-peakvalley-error': errorActive ? (toggleError ? 'toggle' : 'poll') : undefined,
         disabled,
         title,
-        style: { ...styles.quickButton, opacity: disabled && !canRetry ? 0.55 : 1, cursor: disabled ? 'default' : 'pointer' },
+        style: {
+          ...styles.quickButton,
+          ...(errorActive ? styles.quickButtonError : null),
+          opacity: disabled && !errorActive ? 0.55 : 1,
+          cursor: disabled ? 'default' : 'pointer',
+        },
         onClick,
       },
       h('span', { style: { ...styles.dot, width: '7px', height: '7px', background: dotColor }, 'aria-hidden': true }),
       h('span', { style: styles.quickLabel }, translate('quick.label')),
-      h('span', { style: styles.quickState }, translate(statusKey)))
+      h('span', { style: errorActive ? { ...styles.quickState, ...styles.quickStateError } : styles.quickState }, translate(statusKey)))
     }
 
     return {

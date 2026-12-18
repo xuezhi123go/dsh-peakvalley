@@ -15,7 +15,7 @@ Every session has its own switch (on by default, persisted across restarts). As 
 - **Automatic resume**: boundary timer (re-armed in ≤ 10 minute segments) + 30 s safety tick + a fresh check on every pre-step. Wake-from-sleep, clock jumps and process restarts are re-evaluated against the current time and released automatically (restart compensation is described under “Behaviour notes → Automatic resume”).
 - **DeepSeek sessions only**: matched as a case-insensitive substring against both the provider id and the model id (default `deepseek`), covering official routes and third-party gateways serving DeepSeek models. Other models are unaffected.
 - **Per-session switch**: on by default; persisted per session in `$DSH_HOME/storages/peakvalley/state.json`.
-- **Composer quick switch**: visible and clickable as soon as a session opens via the `conversation.input.left` slot, without opening the Session panel; it shares the state and polling with the panel card and shows disabled/Unaffected for non-DeepSeek sessions.
+- **Composer quick switch**: visible and clickable as soon as a session opens via the `conversation.input.left` slot, without opening the Session panel; it shares the state and polling with the panel card and shows disabled/Unaffected for non-DeepSeek sessions. Toggle failures roll back and show "Failed" so you can click again to retry; state load/poll failures show "Retry".
 - **Short notices**: a brief line is inserted into the conversation when a turn is parked and when it resumes (shown as “context injection · peakvalley …”).
 - **Configurable**: timezone, weekdays, peak windows, holidays (built-in 2026/2027 Chinese statutory holiday table plus extra dates), the DeepSeek matcher and the notice texts.
 
@@ -36,10 +36,10 @@ Requires DeepSeek Harness Desktop 0.3.0-rc.3 or newer (`<0.4.0`) and Node.js 20+
 
 ### DeepSeek Harness Desktop (recommended)
 
-Open DeepSeek Harness Desktop → **Plugins → Add plugin**, paste the release URL below, or choose the downloaded `dsh-peakvalley-0.1.3.tgz`, then follow the prompt and restart DSH if asked. Desktop manages its reserved `desktop` profile itself; installing through the plugin manager ensures the bundle lands in the active profile and the app triggers the reload.
+Open DeepSeek Harness Desktop → **Plugins → Add plugin**, paste the release URL below, or choose the downloaded `dsh-peakvalley-0.1.4.tgz`, then follow the prompt and restart DSH if asked. Desktop manages its reserved `desktop` profile itself; installing through the plugin manager ensures the bundle lands in the active profile and the app triggers the reload.
 
 ```text
-https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.3/dsh-peakvalley-0.1.3.tgz
+https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.4/dsh-peakvalley-0.1.4.tgz
 ```
 
 ### Command line (`dsh web` / CLI / other profiles)
@@ -48,10 +48,10 @@ For `dsh web`, the CLI or a custom profile, use DSH's own plugin command (make s
 
 ```bash
 # Prebuilt package attached to the GitHub release
-dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.3/dsh-peakvalley-0.1.3.tgz
+dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.4/dsh-peakvalley-0.1.4.tgz
 
-# Or download dsh-peakvalley-0.1.3.tgz from the release page and install locally
-dsh plugin --profile desktop add ./dsh-peakvalley-0.1.3.tgz
+# Or download dsh-peakvalley-0.1.4.tgz from the release page and install locally
+dsh plugin --profile desktop add ./dsh-peakvalley-0.1.4.tgz
 ```
 
 `dsh plugin add` records the plugin in the profile's `dependencies` and — because the package declares `dsh.bundle.patch` — appends it to `dsh.profile.bundles`. The bundled `cordis.patch.yml` inserts the plugin row, so no manual editing of `cordis.patch.yml` is needed. Restart the corresponding DSH instance afterwards.
@@ -64,7 +64,7 @@ Edit `~/.dsh/profiles/desktop/package.json`:
 ```json
 {
   "dependencies": {
-    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.3/dsh-peakvalley-0.1.3.tgz"
+    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.4/dsh-peakvalley-0.1.4.tgz"
   },
   "dsh": {
     "profile": {
@@ -87,9 +87,10 @@ Then run `pnpm install` in the profile directory (or run `dsh plugin --profile d
 
 In any session, the composer tool row (left of the input, after the plus / permission / Plan controls) keeps a compact **Peak On** / **Peak Off** switch (DSH slot `conversation.input.left`, `role=switch`) — no need to open the Session panel first:
 
-- the dot is amber during peak and green off-peak; hover shows the current phase and switch semantics;
+- the dot is amber during peak, green off-peak, and red on errors; hover shows the current phase, switch semantics or error detail;
 - clicking toggles this session immediately; it shares one session store and the `/peakvalley/state` and `/peakvalley/toggle` endpoints with the Session panel card, so both views update together (one 4 s poll per session);
-- non-DeepSeek sessions show "Peak Unaffected" and are disabled; when the plugin is disabled globally it shows "Peak Disabled"; if loading fails it shows "Peak Retry" and clicking retries.
+- non-DeepSeek sessions show "Peak Unaffected" and are disabled; when the plugin is disabled globally it shows "Peak Disabled"; when loading the state fails (on first load or on a later poll with a cached state) it shows "Peak Retry" and clicking retries the state request, restoring "Peak On/Off" on success; the detailed reason is in the tooltip and accessible label (`title` / `aria-label`);
+- if `/peakvalley/toggle` fails (non-2xx HTTP or network error), the optimistic switch rolls back and the quick switch shows "Peak Failed", with the reason in `title` / `aria-label`; the button stays clickable, clicking again retries, and the next success (retry click or the 4 s poll) clears both the error text and error styling.
 
 ### Session panel card
 
@@ -187,7 +188,7 @@ Registered as a prefix route `/peakvalley` on the host `webServer` (same origin 
 
 ```bash
 npm install
-npm test        # node --test: 53 cases (schedule maths, persistence, controller state machine, restart recovery, system-head latch, client dual-slot quick switch/shared state and relative URLs)
+npm test        # node --test: 57 cases (schedule maths, persistence, controller state machine, restart recovery, system-head latch, client dual-slot quick switch/shared state, error feedback/retry and relative URLs)
 ```
 
 Layout:

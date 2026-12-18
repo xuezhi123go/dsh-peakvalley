@@ -47,6 +47,9 @@ function createClientHarness(respond) {
     fetch: async (url, options) => {
       calls.push({ url, options })
       const body = await respond(url, options)
+      if (body && body.__httpError) {
+        return { ok: false, status: body.status, json: async () => body.body ?? {} }
+      }
       return { ok: true, status: 200, json: async () => body }
     },
   }
@@ -245,6 +248,8 @@ function isPanelSwitch(node) {
 
 const translate = (key, vars) => vars ? `${key}:${JSON.stringify(vars)}` : key
 
+const httpError = (status, body = {}) => ({ __httpError: true, status, body })
+
 const baseState = {
   ok: true,
   pluginEnabled: true,
@@ -416,6 +421,193 @@ test('quick switch is disabled with a clear state when the plugin is turned off 
   assert.equal(quick.props['data-peakvalley-status'], 'quick.state.disabled')
   await quick.props.onClick()
   await flush()
+  assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)
+  harness.dispose()
+})
+
+test('toggle HTTP failure rolls back and shows visible failure; a retry click succeeds and clears it', async () => {
+  let postCount = 0
+  let remoteEnabled = true
+  const harness = createClientHarness((url, options) => {
+    if (options && options.method === 'POST') {
+      postCount += 1
+      if (postCount === 1) return httpError(500)
+      remoteEnabled = JSON.parse(options.body).enabled
+    }
+    return { ...baseState, enabled: remoteEnabled }
+  })
+  const props = { sessionId: 'sess-fail', t: translate }
+  harness.mount('conversation.session.panel.section', props)
+  harness.mount('conversation.input.left', props)
+  await flush()
+  let trees = harness.renderAll()
+  let quick = find(trees['conversation.input.left'], isQuickSwitch)
+  let panel = find(trees['conversation.session.panel.section'], isPanelSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+
+  await quick.props.onClick()
+  await flush()
+  trees = harness.renderAll()
+  quick = find(trees['conversation.input.left'], isQuickSwitch)
+  panel = find(trees['conversation.session.panel.section'], isPanelSwitch)
+  assert.equal(quick.props['aria-checked'], true, 'optimistic toggle is rolled back')
+  assert.equal(panel.props['aria-checked'], true, 'panel shares the rolled-back state')
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.toggleFailed')
+  assert.equal(quick.props['data-peakvalley-error'], 'toggle')
+  assert.equal(quick.props.disabled, false, 'quick switch stays clickable for retry')
+  assert.match(collectText(trees['conversation.input.left']), /quick\.state\.toggleFailed/)
+  assert.equal(quick.props.title, 'quick.toggleFailed: HTTP 500')
+  assert.equal(quick.props['aria-label'], 'quick.aria.toggleFailed: HTTP 500')
+  assert.match(quick.props.style.borderColor, /state-error-primary/)
+  assert.match(collectText(trees['conversation.session.panel.section']), /quick\.toggleFailed/)
+  const panelRetry = find(trees['conversation.session.panel.section'], node => node.type === 'button' && node.props.style?.font === 'inherit' && collectText(node).includes('state.retry'))
+  assert.ok(panelRetry, 'panel shows its own retry action for the failed toggle')
+
+  const before = harness.calls.length
+  await quick.props.onClick()
+  await flush()
+  const retryPost = harness.calls.slice(before).find(call => call.options?.method === 'POST')
+  assert.ok(retryPost, 'clicking the failed quick switch retries the toggle')
+  assert.deepEqual(JSON.parse(retryPost.options.body), { session: 'sess-fail', enabled: false })
+
+  trees = harness.renderAll()
+  quick = find(trees['conversation.input.left'], isQuickSwitch)
+  panel = find(trees['conversation.session.panel.section'], isPanelSwitch)
+  assert.equal(quick.props['aria-checked'], false)
+  assert.equal(panel.props['aria-checked'], false)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.off')
+  assert.equal(quick.props['data-peakvalley-error'], undefined)
+  assert.equal(quick.props.title, 'phase.peak · toggle.desc.off')
+  assert.equal(quick.props['aria-label'], 'quick.aria.off')
+  assert.equal(quick.props.style.borderColor, undefined)
+  assert.match(collectText(trees['conversation.input.left']), /quick\.state\.off/)
+  assert.doesNotMatch(collectText(trees['conversation.input.left']), /quick\.state\.toggleFailed/)
+  harness.dispose()
+})
+
+test('network toggle failure is visible and the next successful poll clears the error', async () => {
+  const harness = createClientHarness((url, options) => {
+    if (options && options.method === 'POST') throw new Error('network down')
+    return baseState
+  })
+  const props = { sessionId: 'sess-net', t: translate }
+  harness.mount('conversation.input.left', props)
+  await flush()
+  let tree = harness.render('conversation.input.left')
+  let quick = find(tree, isQuickSwitch)
+
+  await quick.props.onClick()
+  await flush()
+  tree = harness.render('conversation.input.left')
+  quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.toggleFailed')
+  assert.equal(quick.props['data-peakvalley-error'], 'toggle')
+  assert.equal(quick.props.title, 'quick.toggleFailed: network down')
+  assert.equal(quick.props['aria-label'], 'quick.aria.toggleFailed: network down')
+  assert.match(collectText(tree), /quick\.state\.toggleFailed/)
+
+  await harness.tickPoll()
+  tree = harness.render('conversation.input.left')
+  quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.on')
+  assert.equal(quick.props['data-peakvalley-error'], undefined)
+  assert.equal(quick.props.title, 'phase.peak · toggle.desc.on')
+  assert.equal(quick.props['aria-label'], 'quick.aria.on')
+  assert.equal(quick.props.style.borderColor, undefined)
+  assert.doesNotMatch(collectText(tree), /quick\.state\.toggleFailed/)
+  harness.dispose()
+})
+
+test('poll failure with cached state shows compact retry feedback and clears after a retry click succeeds', async () => {
+  let fail = false
+  let remote = { ...baseState }
+  const harness = createClientHarness(() => fail ? httpError(503) : remote)
+  const props = { sessionId: 'sess-poll-old', t: translate }
+  harness.mount('conversation.session.panel.section', props)
+  harness.mount('conversation.input.left', props)
+  await flush()
+  let trees = harness.renderAll()
+  let quick = find(trees['conversation.input.left'], isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+
+  fail = true
+  await harness.tickPoll()
+  trees = harness.renderAll()
+  quick = find(trees['conversation.input.left'], isQuickSwitch)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.retry')
+  assert.equal(quick.props['data-peakvalley-error'], 'poll')
+  assert.equal(quick.props.disabled, false)
+  assert.equal(quick.props['aria-checked'], true, 'keeps the last known switch value')
+  assert.equal(quick.props.title, 'state.error: HTTP 503')
+  assert.equal(quick.props['aria-label'], 'quick.aria.retry: HTTP 503')
+  assert.equal(quick.props['aria-busy'], undefined)
+  assert.match(quick.props.style.borderColor, /state-error-primary/)
+  assert.match(collectText(trees['conversation.input.left']), /quick\.state\.retry/)
+  assert.match(collectText(trees['conversation.session.panel.section']), /state\.error/)
+
+  fail = false
+  remote = { ...remote, enabled: false, phase: 'offpeak', next: { label: '09:00' } }
+  const before = harness.calls.length
+  await quick.props.onClick()
+  await flush()
+  const requests = harness.calls.slice(before)
+  assert.equal(requests.length, 1, 'retry refreshes state rather than toggling')
+  assert.match(requests[0].url, /^peakvalley\/state\?session=/)
+  assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)
+
+  trees = harness.renderAll()
+  quick = find(trees['conversation.input.left'], isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], false)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.off')
+  assert.equal(quick.props['data-peakvalley-error'], undefined)
+  assert.equal(quick.props.title, 'phase.offpeak · toggle.desc.off')
+  assert.equal(quick.props['aria-label'], 'quick.aria.off')
+  assert.equal(quick.props.style.borderColor, undefined)
+  assert.doesNotMatch(collectText(trees['conversation.input.left']), /quick\.state\.retry/)
+  harness.dispose()
+})
+
+test('initial poll failure without state shows retry feedback on the quick switch and retries the GET', async () => {
+  let fail = true
+  const harness = createClientHarness(() => fail ? httpError(502) : baseState)
+  const props = { sessionId: 'sess-poll-new', t: translate }
+  harness.mount('conversation.input.left', props)
+  await flush()
+  let tree = harness.render('conversation.input.left')
+  let quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], false)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.error')
+  assert.equal(quick.props['data-peakvalley-error'], 'poll')
+  assert.equal(quick.props.disabled, false)
+  assert.equal(quick.props.title, 'state.error: HTTP 502')
+  assert.equal(quick.props['aria-label'], 'quick.aria.error: HTTP 502')
+  assert.match(quick.props.style.borderColor, /state-error-primary/)
+  assert.match(collectText(tree), /quick\.state\.error/)
+
+  await quick.props.onClick()
+  await flush()
+  tree = harness.render('conversation.input.left')
+  quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.error')
+  assert.equal(quick.props['data-peakvalley-error'], 'poll')
+  assert.equal(harness.calls.filter(call => call.url.startsWith('peakvalley/state')).length, 2)
+  assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)
+
+  fail = false
+  await quick.props.onClick()
+  await flush()
+  tree = harness.render('conversation.input.left')
+  quick = find(tree, isQuickSwitch)
+  assert.equal(quick.props['aria-checked'], true)
+  assert.equal(quick.props['data-peakvalley-status'], 'quick.state.on')
+  assert.equal(quick.props['data-peakvalley-error'], undefined)
+  assert.equal(quick.props.disabled, false)
+  assert.equal(quick.props.title, 'phase.peak · toggle.desc.on')
+  assert.equal(quick.props['aria-label'], 'quick.aria.on')
+  assert.equal(quick.props.style.borderColor, undefined)
+  assert.equal(harness.calls.filter(call => call.url.startsWith('peakvalley/state')).length, 3)
   assert.equal(harness.calls.filter(call => call.options?.method === 'POST').length, 0)
   harness.dispose()
 })

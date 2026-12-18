@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.6 — 2026-12-18
+
+- Clarify the composer quick-switch wording: the label is now "峰时暂停" /
+  "Peak pause" instead of the ambiguous "峰谷", and the enabled/disabled/paused
+  states read "开" / "关" / "等待中" ("On" / "Off" / "Waiting") while the
+  aria labels and tooltips describe the peak-hour pause explicitly.
+- Update Chinese and English READMEs; bump package and `package-lock.json` to
+  0.1.6.
+
 ## 0.1.5 — 2026-12-18
 
 - Make the peak-parked state visible on the composer quick switch

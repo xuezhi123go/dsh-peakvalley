@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.8 — 2026-12-25
+
+- Remove the `engines.dsh` declaration (`>=0.3.0-rc.3 <0.4.0`) from
+  `package.json`, so the plugin no longer declares a DSH version range;
+  `engines.node` stays `>=20`. Update the install requirements and
+  compatibility notes in the Chinese and English READMEs, and bump package
+  and `package-lock.json` to 0.1.8.
+
 ## 0.1.7 — 2026-12-18
 
 - Simplify the composer quick switch to a single two-character status word

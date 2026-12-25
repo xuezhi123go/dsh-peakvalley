@@ -32,14 +32,14 @@ DeepSeek 官方 API 价格页（北京时间）：
 
 ## 安装
 
-需要 DeepSeek Harness Desktop 0.3.0-rc.3 及以上（`<0.4.0`）、Node.js 20+。
+需要 DeepSeek Harness Desktop（不声明 `engines.dsh` 版本范围，已在 0.3.0-rc.3 / rc.4 上验证）、Node.js 20+。
 
 ### DeepSeek Harness Desktop（推荐）
 
-打开 DeepSeek Harness Desktop → **Plugins（插件）→ Add plugin**，填入下方 Release 包地址，或选择已下载到本地的 `dsh-peakvalley-0.1.7.tgz`，按界面提示完成安装并按需重启 DSH。桌面端自己管理保留的 `desktop` profile，通过插件管理器安装能确保装进正在使用的 profile 并由应用触发重载。
+打开 DeepSeek Harness Desktop → **Plugins（插件）→ Add plugin**，填入下方 Release 包地址，或选择已下载到本地的 `dsh-peakvalley-0.1.8.tgz`，按界面提示完成安装并按需重启 DSH。桌面端自己管理保留的 `desktop` profile，通过插件管理器安装能确保装进正在使用的 profile 并由应用触发重载。
 
 ```text
-https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz
+https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.8/dsh-peakvalley-0.1.8.tgz
 ```
 
 ### 命令行（`dsh web` / CLI / 其他 profile）
@@ -48,10 +48,10 @@ https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakv
 
 ```bash
 # GitHub Release 里的预构建包
-dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz
+dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.8/dsh-peakvalley-0.1.8.tgz
 
-# 或直接从发布页下载 dsh-peakvalley-0.1.7.tgz 后本地安装
-dsh plugin --profile desktop add ./dsh-peakvalley-0.1.7.tgz
+# 或直接从发布页下载 dsh-peakvalley-0.1.8.tgz 后本地安装
+dsh plugin --profile desktop add ./dsh-peakvalley-0.1.8.tgz
 ```
 
 `dsh plugin add` 会把插件写入 profile 的 `dependencies`，并因为包内声明了 `dsh.bundle.patch` 自动加入 `dsh.profile.bundles`；插件自带的 `cordis.patch.yml` 会把插件行插入配置树，无需手工编辑 `cordis.patch.yml`。装完后重新启动对应的 DSH 实例即可生效。
@@ -64,7 +64,7 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.7.tgz
 ```json
 {
   "dependencies": {
-    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz"
+    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.8/dsh-peakvalley-0.1.8.tgz"
   },
   "dsh": {
     "profile": {
@@ -180,7 +180,7 @@ dsh plugin --profile desktop add ./dsh-peakvalley-0.1.7.tgz
 
 ## 兼容性与限制
 
-- 面向 DeepSeek Harness 0.3.0-rc.3 及以上（`engines.dsh: ">=0.3.0-rc.3 <0.4.0"`，已核对 rc.3/rc.4 的 `conversation.input.left` slot 与 props），不修改 DSH 核心、不依赖额外服务。
+- 不声明 `engines.dsh` 版本范围（已在 DSH 0.3.0-rc.3 / rc.4 上核对 `conversation.input.left` slot 与 props），不修改 DSH 核心、不依赖额外服务。
 - 只在“新回合 / 新消息”的边界生效；已经在执行的回合（含工具调用及中途 steer 消息）不会被中断，这是设计目标而非缺陷。
 - 如果挂起期间你主动停止生成（abort），该回合并不会继续；已写入的暂停提示会保留，不会再写入恢复提示。
 - 避免在峰时更新、重载或卸载插件：卸载/重载会释放内存里已挂起的回合，使它们在峰时直接继续，且新加载的插件不会再拦截同一个 pre-step。
@@ -201,7 +201,7 @@ npm test        # node --test：61 个用例（时间表运算、状态持久化
 ```bash
 export DSH_HOME=/tmp/pv-home
 dsh --profile pvmk --from-default-profile headless --dump-config
-dsh plugin --profile pvmk add ./dsh-peakvalley-0.1.7.tgz
+dsh plugin --profile pvmk add ./dsh-peakvalley-0.1.8.tgz
 # 1) 把 pvmk 的 cordis.patch.yml 配成全天峰时，后台运行一次 headless 提问并在挂起后 kill -9：
 #    此时 state.json 出现 parked: ["<session-id>"]
 # 2) 把 pvmk 改成谷时配置（或跨过峰时边界），用同一 DSH_HOME 重新启动/恢复该会话：

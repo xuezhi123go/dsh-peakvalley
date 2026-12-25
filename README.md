@@ -32,14 +32,14 @@ The plugin bundles the statutory holiday dates for 2026 and 2027 published by Ch
 
 ## Install
 
-Requires DeepSeek Harness Desktop 0.3.0-rc.3 or newer (`<0.4.0`) and Node.js 20+.
+Requires DeepSeek Harness Desktop (no `engines.dsh` range is declared; verified against 0.3.0-rc.3 and rc.4) and Node.js 20+.
 
 ### DeepSeek Harness Desktop (recommended)
 
-Open DeepSeek Harness Desktop → **Plugins → Add plugin**, paste the release URL below, or choose the downloaded `dsh-peakvalley-0.1.7.tgz`, then follow the prompt and restart DSH if asked. Desktop manages its reserved `desktop` profile itself; installing through the plugin manager ensures the bundle lands in the active profile and the app triggers the reload.
+Open DeepSeek Harness Desktop → **Plugins → Add plugin**, paste the release URL below, or choose the downloaded `dsh-peakvalley-0.1.8.tgz`, then follow the prompt and restart DSH if asked. Desktop manages its reserved `desktop` profile itself; installing through the plugin manager ensures the bundle lands in the active profile and the app triggers the reload.
 
 ```text
-https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz
+https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.8/dsh-peakvalley-0.1.8.tgz
 ```
 
 ### Command line (`dsh web` / CLI / other profiles)
@@ -48,10 +48,10 @@ For `dsh web`, the CLI or a custom profile, use DSH's own plugin command (make s
 
 ```bash
 # Prebuilt package attached to the GitHub release
-dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz
+dsh plugin --profile desktop add https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.8/dsh-peakvalley-0.1.8.tgz
 
-# Or download dsh-peakvalley-0.1.7.tgz from the release page and install locally
-dsh plugin --profile desktop add ./dsh-peakvalley-0.1.7.tgz
+# Or download dsh-peakvalley-0.1.8.tgz from the release page and install locally
+dsh plugin --profile desktop add ./dsh-peakvalley-0.1.8.tgz
 ```
 
 `dsh plugin add` records the plugin in the profile's `dependencies` and — because the package declares `dsh.bundle.patch` — appends it to `dsh.profile.bundles`. The bundled `cordis.patch.yml` inserts the plugin row, so no manual editing of `cordis.patch.yml` is needed. Restart the corresponding DSH instance afterwards.
@@ -64,7 +64,7 @@ Edit `~/.dsh/profiles/desktop/package.json`:
 ```json
 {
   "dependencies": {
-    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.7/dsh-peakvalley-0.1.7.tgz"
+    "dsh-peakvalley": "https://github.com/xuezhi123go/dsh-peakvalley/releases/download/v0.1.8/dsh-peakvalley-0.1.8.tgz"
   },
   "dsh": {
     "profile": {
@@ -180,7 +180,7 @@ Registered as a prefix route `/peakvalley` on the host `webServer` (same origin 
 
 ## Compatibility and limits
 
-- Built for DeepSeek Harness 0.3.0-rc.3 and newer (`engines.dsh: ">=0.3.0-rc.3 <0.4.0"`; the `conversation.input.left` slot and props were checked against rc.3 and rc.4); no core changes, no extra services.
+- No `engines.dsh` range is declared (the `conversation.input.left` slot and props were checked against DSH 0.3.0-rc.3 and rc.4); no core changes, no extra services.
 - Only acts at “new turn / new message” boundaries; turns already running (including tool calls and mid-turn steer messages) are never interrupted — by design.
 - Aborting (stopping generation) while parked ends that turn; a paused notice already written stays, and no resumed notice is written.
 - Avoid updating, reloading or uninstalling the plugin during peak: unload/reload releases parked turns from memory so they continue during peak, and the reloaded plugin does not re-catch the same pre-step.

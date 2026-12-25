@@ -10,7 +10,7 @@
  *   - every session has its own persisted switch (default on), controllable
  *     from the Session panel card, the `/peakvalley` slash command or HTTP.
  *
- * Works with stock DSH 0.3.0-rc.3 — no core changes, no extra services.
+ * Works with stock DSH 0.3.0-rc.3 through 0.4.0-alpha.1 — no core changes, no extra services.
  */
 
 import { randomUUID } from 'node:crypto'

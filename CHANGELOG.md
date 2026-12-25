@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 — 2026-12-25
+
+- Adapt to DeepSeek Harness 0.4.0-alpha.1: verified against a real `web`
+  profile (session panel card, `conversation.input.left` quick toggle, the
+  `/peakvalley` HTTP routes, peak-hour parking before any model request and
+  automatic off-peak resume with notice injection). No host API change was
+  needed for the plugin to keep working on 0.4.0.
+- Widen the `@deepseek-ai/schemastery` peer range to
+  `^3.18.1 || >=3.20.2-alpha.0 <4.0.0-0` so the prerelease shipped by DSH
+  0.4.0-alpha.1 (`3.20.2-alpha.3`) is covered.
+- Publish the package to npm (`dsh plugin --profile <name> add dsh-peakvalley`),
+  and document the npm install path in both READMEs.
+
 ## 0.1.8 — 2026-12-25
 
 - Remove the `engines.dsh` declaration (`>=0.3.0-rc.3 <0.4.0`) from
